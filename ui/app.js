@@ -1314,6 +1314,18 @@ function renderMySearchesCount() {
   $("my-searches-count").textContent = n ? `${n} recherche${n > 1 ? "s" : ""}` : "";
 }
 $("my-searches").addEventListener("input", renderMySearchesCount);
+$("import-searches").addEventListener("click", async () => {
+  try {
+    const before = mySearchLines().length;
+    const settings = await invoke("import_my_searches");
+    if (!settings) return;
+    renderSettings(settings);
+    const added = settings.mySearches.length - before;
+    toast(added > 0 ? `${added} recherche${added > 1 ? "s" : ""} ajoutée${added > 1 ? "s" : ""}.` : "Aucune nouvelle recherche dans ce fichier.");
+  } catch (err) {
+    toast(`Import impossible : ${err}`);
+  }
+});
 
 /** Valeur entière d'un champ, ramenée entre `min` et `max`. */
 function clampMinutesInput(id, min, max) {

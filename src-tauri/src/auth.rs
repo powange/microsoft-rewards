@@ -393,7 +393,10 @@ fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) 
                 .query_pairs_mut()
                 .append_pair("q", &next.query)
                 .append_pair("form", "QBLH");
-            let _ = window.navigate(target);
+            // Chaque recherche dans une fenêtre Bing neuve : la précédente est fermée.
+            if let Err(err) = open_search_window(&app, SearchSource::Direct(target)) {
+                log::warn!("Fenêtre de recherche impossible à créer : {err}");
+            }
         } else if let Ok(current) = window.url() {
             show_my_search_bar(&window, &current);
         }

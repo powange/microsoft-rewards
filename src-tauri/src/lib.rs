@@ -495,6 +495,44 @@ async fn export_backup(app: AppHandle) -> Result<Option<String>, String> {
     Ok(Some(path.display().to_string()))
 }
 
+/// Ajoute à « Mes recherches » les lignes d'un fichier texte choisi par l'utilisateur
+/// (sans doublon). Renvoie les réglages à jour, ou `None` si annulé.
+#[tauri::command]
+async fn import_my_searches(app: AppHandle) -> Result<Option<Settings>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let handle = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .set_title("Importer des recherches (une par ligne)")
+            .add_filter("Fichier texte", &["txt", "csv"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(&path).map_err(|e| format!("lecture impossible : {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let store = &app.state::<AppState>().store;
+    let mut settings = store.settings();
+    let mut seen: std::collections::HashSet<String> = settings
+        .my_searches
+        .iter()
+        .map(|q| q.trim().to_lowercase())
+        .collect();
+    for line in text.lines() {
+        let query = line.trim().trim_start_matches('\u{feff}').trim();
+        if !query.is_empty() && query.chars().count() <= 200 && seen.insert(query.to_lowercase()) {
+            settings.my_searches.push(query.to_string());
+        }
+    }
+    store.set_settings(settings.clone());
+    Ok(Some(settings))
+}
+
 /// Restaure une sauvegarde choisie par l'utilisateur. `Ok(false)` : annulé.
 #[tauri::command]
 async fn import_backup(app: AppHandle) -> Result<bool, String> {
@@ -908,6 +946,7 @@ pub fn run() {
             stop_guided,
             export_backup,
             import_backup,
+            import_my_searches,
             detect_subscription,
             free_game_pass_games,
             subscription_checked,
