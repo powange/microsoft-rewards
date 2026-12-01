@@ -230,13 +230,30 @@ $("site-warning-report").addEventListener("click", () => {
 /** La date du jour change pendant que l'application reste des jours dans la zone de notification. */
 function renderToday() {
   $("today-date").textContent = dateFormat.format(new Date());
+  // Le suivi Xbox dépend du jour (quêtes du jour, jours à venir non cochables) : relu au
+  // changement de jour, l'application pouvant rester ouverte plusieurs jours.
+  if (state.xbox && !state.xbox.week.some((d) => d.date === isoDay(new Date()) && !d.future)) {
+    refreshXboxProgress();
+  }
 }
+
+async function refreshXboxProgress() {
+  try {
+    renderXbox(await invoke("xbox_progress"));
+  } catch (err) {
+    // Sans effet : le suivi sera relu à la prochaine actualisation.
+  }
+}
+
+// Passage à minuit pendant que l'application est ouverte.
+setInterval(renderToday, 60_000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) renderToday(); });
 window.addEventListener("focus", renderToday);
 
 function renderSummary(summary) {
   state.summary = summary;
   renderToday();
+  refreshXboxProgress();
   $("points").textContent = numberFormat.format(summary.availablePoints);
   renderLevel(summary);
   const claim = $("claim");

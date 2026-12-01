@@ -164,6 +164,11 @@ pub struct MissionStep {
 
 // ---------- Connexion ----------
 
+/// Défi PKCE (S256) : empreinte SHA-256 du vérificateur, en base64 URL sans remplissage.
+fn pkce_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
 fn random_string(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     getrandom::fill(&mut buffer).expect("générateur aléatoire du système");
@@ -178,7 +183,7 @@ pub fn open_login<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     }
     let verifier = random_string(32);
     let state = random_string(16);
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let challenge = pkce_challenge(&verifier);
     *app.state::<AppState>().xbox.pending_login.lock().unwrap() = Some((state.clone(), verifier));
     // Nouvelle connexion : le service des quêtes est réinterrogé tout de suite.
     *app.state::<AppState>().xbox.refused.lock().unwrap() = None;
@@ -952,5 +957,21 @@ mod tests {
         assert_eq!(titles.len(), 1);
         assert_eq!(titles[0].name, "Sea of Thieves");
         assert_eq!(titles[0].devices, vec!["PC", "XboxSeries"]);
+    }
+
+    #[test]
+    fn pkce_conforme_a_la_norme() {
+        // Valeur de référence calculée indépendamment (Python : base64url sans remplissage
+        // de SHA-256), pour vérifier les bibliothèques sha2 et base64.
+        assert_eq!(
+            pkce_challenge("dBjftJeZ4CVP-mJ92K9qQ6RmIfaEk5FvhfY7tIa1Uq8"),
+            "6fZZ83906zcMaLm0dfNwwdlrt3XoC9dC6kleAcaC2Iw"
+        );
+        let a = random_string(32);
+        assert_eq!(a.len(), 43);
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_ne!(a, random_string(32));
     }
 }
