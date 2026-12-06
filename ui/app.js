@@ -94,7 +94,7 @@ let taskRefreshTimer;
 function openTask(url, click = null, query = null, title = null, guide = null) {
   // Une tâche ouverte à la main met fin à la session guidée (côté application aussi).
   if (!guide && guided.index >= 0) endGuided({ quiet: true });
-  invoke("open_rewards_site", { url, click, clickTitle: click ? title : null, query, guide }).catch((err) => toast(String(err)));
+  invoke("open_rewards_site", { url, click, clickTitle: title, query, guide }).catch((err) => toast(String(err)));
 }
 
 // Chaque page chargée dans la fenêtre Rewards (un clic sur une activité, une étape…)

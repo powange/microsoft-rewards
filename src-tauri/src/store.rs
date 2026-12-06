@@ -147,6 +147,18 @@ pub struct MySearchState {
     pub done_today: u32,
 }
 
+/// Position et taille d'une fenêtre (pixels physiques, coordonnées du bureau, écran compris).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 /// Prochaine recherche de la liste : texte, nombre lancées aujourd'hui, taille de la liste.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -277,6 +289,8 @@ struct Persisted {
     subscription_checked: Option<NaiveDate>,
     /// Avancement dans « Mes recherches ».
     my_search: MySearchState,
+    /// Dernière position et taille des fenêtres Rewards et de recherche Bing, par type.
+    window_geometry: BTreeMap<String, WindowGeometry>,
 }
 
 /// Objectif d'échange : un article du catalogue Rewards.
@@ -614,6 +628,18 @@ impl Store {
             data.my_search.done_today += 1;
         }
         self.save(&data);
+    }
+
+    pub fn window_geometry(&self, kind: &str) -> Option<WindowGeometry> {
+        self.data.lock().unwrap().window_geometry.get(kind).copied()
+    }
+
+    pub fn set_window_geometry(&self, kind: &str, geometry: WindowGeometry) {
+        let mut data = self.data.lock().unwrap();
+        if data.window_geometry.get(kind) != Some(&geometry) {
+            data.window_geometry.insert(kind.to_string(), geometry);
+            self.save(&data);
+        }
     }
 
     pub fn subscription_checked(&self) -> Option<NaiveDate> {

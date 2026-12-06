@@ -397,8 +397,20 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
   watch();
 })();"##;
 
+/// Recherches libres en cours : le bandeau « Mes recherches » est proposé.
+static MY_SEARCH_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Activité quotidienne de recherches libres (« Rechercher pour gagner »).
+fn is_search_to_earn(title: &str) -> bool {
+    let t = title.to_lowercase();
+    t.contains("rechercher pour gagner") || t.contains("search to earn")
+}
+
 /// Affiche le bandeau « Mes recherches » sur une page Bing si la liste n'est pas vide.
 fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
+    if !MY_SEARCH_MODE.load(Ordering::SeqCst) {
+        return;
+    }
     let host = url.host_str().unwrap_or_default();
     if host != "bing.com" && host != "www.bing.com" {
         return;
@@ -481,6 +493,89 @@ fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) 
         }
     });
     true
+}
+
+/// Fenêtres dont la place est retenue d'une ouverture à l'autre.
+const GEOMETRY_REWARDS: &str = "rewards";
+const GEOMETRY_SEARCH: &str = "search";
+
+/// Dernière place connue de chaque type de fenêtre, enregistrée à sa fermeture (les
+/// déplacements, nombreux pendant un glisser, ne touchent pas au fichier).
+static LIVE_GEOMETRY: Mutex<Vec<(&'static str, crate::store::WindowGeometry)>> =
+    Mutex::new(Vec::new());
+
+/// Remet la fenêtre à sa dernière taille et position (écran compris), si cet écran est
+/// toujours branché, puis retient ses déplacements pour la prochaine ouverture.
+fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'static str) {
+    use crate::store::WindowGeometry;
+    use tauri::{PhysicalPosition, PhysicalSize};
+    let store_geometry = window
+        .app_handle()
+        .state::<crate::AppState>()
+        .store
+        .window_geometry(kind);
+    if let Some(g) = store_geometry {
+        let on_screen = window
+            .available_monitors()
+            .unwrap_or_default()
+            .iter()
+            .any(|m| {
+                let (p, size) = (m.position(), m.size());
+                let (x, y) = (g.x + 60, g.y + 20);
+                x >= p.x && y >= p.y && x < p.x + size.width as i32 && y < p.y + size.height as i32
+            });
+        if on_screen {
+            let _ = window.set_size(PhysicalSize::new(g.width, g.height));
+            let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+            if g.maximized {
+                let _ = window.maximize();
+            }
+        }
+    }
+    let tracked = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if tracked.is_minimized().unwrap_or(false) {
+                return;
+            }
+            let mut live = LIVE_GEOMETRY.lock().unwrap();
+            let previous = live.iter().find(|(k, _)| *k == kind).map(|(_, g)| *g);
+            let geometry = if tracked.is_maximized().unwrap_or(false) {
+                // Agrandie : on garde la place d'avant, pour la retrouver en la restaurant.
+                match previous.or(store_geometry) {
+                    Some(g) => WindowGeometry {
+                        maximized: true,
+                        ..g
+                    },
+                    None => return,
+                }
+            } else {
+                match (tracked.outer_position(), tracked.inner_size()) {
+                    (Ok(pos), Ok(size)) => WindowGeometry {
+                        x: pos.x,
+                        y: pos.y,
+                        width: size.width,
+                        height: size.height,
+                        maximized: false,
+                    },
+                    _ => return,
+                }
+            };
+            live.retain(|(k, _)| *k != kind);
+            live.push((kind, geometry));
+        }
+        WindowEvent::Destroyed => {
+            let live = LIVE_GEOMETRY.lock().unwrap();
+            if let Some((_, g)) = live.iter().find(|(k, _)| *k == kind) {
+                tracked
+                    .app_handle()
+                    .state::<crate::AppState>()
+                    .store
+                    .set_window_geometry(kind, *g);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Lien vers un réglage d'Edge (`microsoft-edge://?ux=searchbar`…) : WebView2 ne sait pas
@@ -602,6 +697,7 @@ fn open_search_window<R: Runtime>(
             show_my_search_bar(&window, payload.url());
         })
         .build()
+        .inspect(|window| remember_geometry(window, GEOMETRY_SEARCH))
 }
 
 /// Fermeture de la fenêtre Rewards par l'application elle-même (tâche suivante).
@@ -648,6 +744,11 @@ pub fn open_site<R: Runtime>(
     auto_close: bool,
 ) -> tauri::Result<()> {
     *AUTO_CLOSE.lock().unwrap() = auto_close;
+    // Le bandeau « Mes recherches » ne sert qu'aux recherches libres : Bing ouvert
+    // directement, ou l'activité « Rechercher pour gagner ». Toute autre tâche le retire.
+    let free_search = matches!(url.host_str(), Some("bing.com" | "www.bing.com"))
+        || click_title.as_deref().is_some_and(is_search_to_earn);
+    MY_SEARCH_MODE.store(free_search, Ordering::SeqCst);
     // Une tâche ouverte hors session guidée met fin à la session.
     *GUIDE.lock().unwrap() = guide;
     *PENDING_CLICK.lock().unwrap() = click.map(|url| (url, click_title));
@@ -741,6 +842,7 @@ pub fn open_site<R: Runtime>(
             show_my_search_bar(&window, payload.url());
         })
         .build()?;
+    remember_geometry(&window, GEOMETRY_REWARDS);
     let handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
