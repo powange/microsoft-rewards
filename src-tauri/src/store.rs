@@ -579,6 +579,28 @@ impl Store {
         })
     }
 
+    /// Recherches lancées aujourd'hui depuis le bandeau (liste et recherches associées).
+    pub fn searches_done_today(&self) -> u32 {
+        let data = self.data.lock().unwrap();
+        if data.my_search.day == Some(Local::now().date_naive()) {
+            data.my_search.done_today
+        } else {
+            0
+        }
+    }
+
+    /// Compte une recherche lancée hors de la liste (recherche associée), sans avancer dans la liste.
+    pub fn count_other_search(&self) {
+        let today = Local::now().date_naive();
+        let mut data = self.data.lock().unwrap();
+        if data.my_search.day != Some(today) {
+            data.my_search.day = Some(today);
+            data.my_search.done_today = 0;
+        }
+        data.my_search.done_today += 1;
+        self.save(&data);
+    }
+
     /// Passe à la recherche suivante ; `launched` : la recherche a été lancée (sinon passée).
     pub fn advance_search(&self, launched: bool) {
         let today = Local::now().date_naive();

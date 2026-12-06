@@ -312,6 +312,25 @@ fn fill_pending_query<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
 const MY_SEARCH_SCRIPT: &str = r##"(() => {
   const info = __INFO__;
   document.getElementById("rewards-autoplay-searches")?.remove();
+  // « Recherches associées » de la page de résultats : liens vers d'autres recherches Bing.
+  const related = () => {
+    const queries = new Set();
+    const add = (a) => {
+      try {
+        const u = new URL(a.href, location.href);
+        const q = u.searchParams.get("q");
+        if (u.pathname === "/search" && q && q !== new URL(location.href).searchParams.get("q")) queries.add(q.trim());
+      } catch {}
+    };
+    const headings = [...document.querySelectorAll("h2, h3")]
+      .filter((h) => /recherches associ|related searches/i.test(h.textContent || ""));
+    for (const h of headings) {
+      const box = h.closest(".b_rs, .b_ans, li, aside, section, div") || h.parentElement;
+      box?.querySelectorAll("a[href]").forEach(add);
+    }
+    document.querySelectorAll(".b_rs a[href], .b_rrsr a[href], #brsv3 a[href]").forEach(add);
+    return [...queries].filter(Boolean);
+  };
   const bar = document.createElement("div");
   bar.id = "rewards-autoplay-searches";
   bar.setAttribute("role", "region");
@@ -331,20 +350,51 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
   close.style.cssText = "border:0;background:none;color:#fff;font-size:18px;line-height:1;cursor:pointer";
   close.onclick = () => bar.remove();
   head.append(stats, close);
-  const go = (action) => () => { location.href = location.origin + "/__rewards-autoplay/" + action; };
-  const search = document.createElement("button");
-  search.type = "button";
-  search.textContent = "Rechercher « " + info.query + " » ▸";
-  search.style.cssText = "border:0;border-radius:8px;padding:8px 12px;cursor:pointer;text-align:left;"
-    + "font:600 14px system-ui,sans-serif;background:#4cc28a;color:#0b130f";
-  search.onclick = go("my-search");
-  const skip = document.createElement("button");
-  skip.type = "button";
-  skip.textContent = "Passer à la suivante";
-  skip.style.cssText = "align-self:flex-start;border:0;background:none;color:#b8c7bf;cursor:pointer;font:13px system-ui,sans-serif;padding:0";
-  skip.onclick = go("skip-search");
-  bar.append(head, search, skip);
+  bar.append(head);
+  const go = (action, q) => () => {
+    location.href = location.origin + "/__rewards-autoplay/" + action + (q ? "?q=" + encodeURIComponent(q) : "");
+  };
+  const button = (label, primary) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText = "border:0;border-radius:8px;padding:8px 12px;cursor:pointer;text-align:left;font:600 14px system-ui,sans-serif;"
+      + (primary ? "background:#4cc28a;color:#0b130f" : "background:#2d3b33;color:#fff");
+    return b;
+  };
+  if (info.query) {
+    const search = button("Rechercher « " + info.query + " » ▸", true);
+    search.onclick = go("my-search");
+    bar.append(search);
+  }
+  // Recherche associée tirée au hasard au moment du clic (la section peut s'afficher après coup).
+  const relatedButton = button("Recherche associée au hasard ▸", !info.query);
+  relatedButton.hidden = true;
+  relatedButton.onclick = () => {
+    const list = related();
+    if (list.length) go("related-search", list[Math.floor(Math.random() * list.length)])();
+  };
+  bar.append(relatedButton);
+  if (info.query) {
+    const skip = document.createElement("button");
+    skip.type = "button";
+    skip.textContent = "Passer à la suivante";
+    skip.style.cssText = "align-self:flex-start;border:0;background:none;color:#b8c7bf;cursor:pointer;font:13px system-ui,sans-serif;padding:0";
+    skip.onclick = go("skip-search");
+    bar.append(skip);
+  }
+  const started = Date.now();
+  const watch = () => {
+    const found = related().length;
+    relatedButton.hidden = !found;
+    if (found) relatedButton.textContent = "Recherche associée au hasard (" + found + ") ▸";
+    // Sans liste ni recherches associées, le bandeau n'a rien à proposer.
+    bar.style.display = !info.query && !found ? "none" : "flex";
+    if (Date.now() - started < 8000) setTimeout(watch, 700);
+  };
+  bar.style.display = info.query ? "flex" : "none";
   document.body.append(bar);
+  watch();
 })();"##;
 
 /// Affiche le bandeau « Mes recherches » sur une page Bing si la liste n'est pas vide.
@@ -355,27 +405,56 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     }
     let app = window.app_handle();
     let state = app.state::<crate::AppState>();
-    let Some(next) = state.store.next_search() else {
+    let next = state.store.next_search();
+    // Sans liste, le bandeau ne sert que sur une page de résultats (recherches associées).
+    if next.is_none() && !url.path().starts_with("/search") {
         return;
-    };
+    }
     let pc = state.summary.lock().unwrap().as_ref().and_then(|s| {
         s.searches
             .iter()
             .find(|c| !c.label.to_lowercase().contains("mobile"))
             .map(|c| format!("PC {} / {} pts", c.progress, c.max))
     });
-    let info = serde_json::json!({ "query": next.query, "doneToday": next.done_today, "pc": pc });
+    let info = serde_json::json!({
+        "query": next.map(|n| n.query),
+        "doneToday": state.store.searches_done_today(),
+        "pc": pc,
+    });
     let _ = window.eval(MY_SEARCH_SCRIPT.replace("__INFO__", &info.to_string()));
 }
 
 /// Boutons du bandeau « Mes recherches ». Renvoie `true` si la navigation était l'un d'eux.
 fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> bool {
+    let store = &app.state::<crate::AppState>().store;
+    // Recherche associée tirée au hasard dans la page : ouverte dans une fenêtre neuve.
+    if url.path() == "/__rewards-autoplay/related-search" {
+        let query = url
+            .query_pairs()
+            .find(|(k, _)| k == "q")
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|q| !q.is_empty() && q.chars().count() <= 200);
+        if let Some(query) = query {
+            store.count_other_search();
+            let mut target = Url::parse("https://www.bing.com/search").unwrap();
+            target
+                .query_pairs_mut()
+                .append_pair("q", &query)
+                .append_pair("form", "QBRE");
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = open_search_window(&app, SearchSource::Direct(target)) {
+                    log::warn!("Fenêtre de recherche impossible à créer : {err}");
+                }
+            });
+        }
+        return true;
+    }
     let launched = match url.path() {
         "/__rewards-autoplay/my-search" => true,
         "/__rewards-autoplay/skip-search" => false,
         _ => return false,
     };
-    let store = &app.state::<crate::AppState>().store;
     let Some(next) = store.next_search() else {
         return true;
     };
