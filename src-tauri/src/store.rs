@@ -287,6 +287,8 @@ struct Persisted {
     known_searches: Option<BTreeSet<String>>,
     /// Dernière détection réussie de la formule Game Pass.
     subscription_checked: Option<NaiveDate>,
+    /// Version du détecteur qui l'a faite (0 : avant la version 2).
+    subscription_detector: u32,
     /// Avancement dans « Mes recherches ».
     my_search: MySearchState,
     /// Dernière position et taille des fenêtres Rewards et de recherche Bing, par type.
@@ -640,6 +642,16 @@ impl Store {
             data.window_geometry.insert(kind.to_string(), geometry);
             self.save(&data);
         }
+    }
+
+    pub fn subscription_detector(&self) -> u32 {
+        self.data.lock().unwrap().subscription_detector
+    }
+
+    pub fn set_subscription_detector(&self, version: u32) {
+        let mut data = self.data.lock().unwrap();
+        data.subscription_detector = version;
+        self.save(&data);
     }
 
     pub fn subscription_checked(&self) -> Option<NaiveDate> {

@@ -20,6 +20,8 @@ use crate::AppState;
 const LABEL: &str = "gamepass-detect";
 const SERVICES_URL: &str = "https://account.microsoft.com/services?lang=fr-FR";
 const RESULT_PATH: &str = "/__rewards-autoplay/gamepass";
+/// Version du détecteur : 2 ne retient plus les formules seulement proposées en offre.
+const DETECTOR_VERSION: u32 = 2;
 
 /// Résultat attendu par la détection en cours.
 static PENDING: Mutex<Option<oneshot::Sender<String>>> = Mutex::new(None);
@@ -39,9 +41,23 @@ const DETECT_SCRIPT: &str = r#"(() => {
   const send = (tier) => {
     location.href = location.origin + "/__rewards-autoplay/gamepass?tier=" + tier;
   };
+  // La page affiche aussi des offres (« Rejoindre Game Pass Ultimate ») : une formule n'est
+  // retenue que si son nom est accompagné de mots propres à un abonnement en cours.
+  const owned = /(renouvel|factur|prochain paiement|abonnement actif|actif jusqu|expire le|g[ée]rer l.abonnement|annuler l.abonnement|renews|billing|manage subscription|cancel subscription|active until)/;
+  const offer = /(rejoindre|essayer|essayez|obtenir|d[ée]couvrir|s.abonner|abonnez|join|try|get game pass|upgrade|mettre [àa] niveau)/;
+  const subscribed = (text, re) => {
+    const all = new RegExp(re.source, "g");
+    let m;
+    while ((m = all.exec(text))) {
+      const around = text.slice(Math.max(0, m.index - 200), m.index + 300);
+      const before = text.slice(Math.max(0, m.index - 60), m.index);
+      if (owned.test(around) && !offer.test(before)) return true;
+    }
+    return false;
+  };
   const tick = () => {
     const text = (document.body?.innerText || "").toLowerCase();
-    const found = tiers.find(([, re]) => re.test(text));
+    const found = tiers.find(([, re]) => subscribed(text, re));
     if (found) return send(found[0]);
     // La liste est affichée (titre de la page et au moins un abonnement), sans Game Pass.
     const listed = /services et abonnements|services & subscriptions/.test(text)
@@ -128,6 +144,7 @@ pub async fn detect<R: Runtime>(app: &AppHandle<R>, visible: bool) -> Result<Sub
     settings.subscription = subscription;
     store.set_settings(settings);
     store.set_subscription_checked(chrono::Local::now().date_naive());
+    store.set_subscription_detector(DETECTOR_VERSION);
     log::info!("Formule Game Pass détectée : {tier}");
     Ok(subscription)
 }
@@ -136,9 +153,13 @@ pub async fn detect<R: Runtime>(app: &AppHandle<R>, visible: bool) -> Result<Sub
 pub async fn detect_weekly<R: Runtime>(app: &AppHandle<R>) {
     let store = &app.state::<AppState>().store;
     let today = chrono::Local::now().date_naive();
-    if store
-        .subscription_checked()
-        .is_some_and(|d| (today - d).num_days() < 7)
+    // Une détection faite par un ancien détecteur (qui confondait offres et abonnements)
+    // est refaite tout de suite.
+    let current = store.subscription_detector() >= DETECTOR_VERSION;
+    if current
+        && store
+            .subscription_checked()
+            .is_some_and(|d| (today - d).num_days() < 7)
     {
         return;
     }
