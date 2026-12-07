@@ -580,11 +580,21 @@ const XBOX_TIER = { none: 0, essential: 1, premium: 2, pcGamePass: 2, ultimate: 
 const XBOX_DAILY = [
   { act: "pc", device: "xboxPc", title: "Jouer à un jeu PC", desc: "15 minutes sur PC", pts: [5, 10, 10, 20] },
   { act: "jewel", device: "xboxMobile", title: "Jouer à Jewel", desc: "Un niveau dans l'application mobile Xbox", pts: [5, 5, 5, 10] },
+  // Comme dans l'app Xbox mobile : la connexion du jour, qui rapporte la récompense du jour de la série.
+  { act: "mobileApp", device: "xboxMobile", title: "Utiliser l'application Xbox", desc: "Connexion à l'application mobile", pts: "mobileStreak" },
   { act: "console", device: "xboxConsole", title: "Jouer sur la console", desc: "15 minutes sur console", pts: [5, 10, 10, 20] },
   { act: "gamePass", gamePass: true, title: "Jouer à un jeu Game Pass", desc: "15 minutes, Premium et Ultimate", pts: [0, 0, 10, 20] },
 ];
 const XBOX_WEEKLY_BONUS = [110, 110, 130, 260];
 const XBOX_MOBILE_DAYS = [2, 6, 10, 14, 18];
+
+/** Points d'une quête du jour ; pour la connexion mobile, ceux du jour de la série en cours. */
+function xboxDailyPoints(q, progress, tier) {
+  if (q.pts !== "mobileStreak") return q.pts[tier];
+  // Fait aujourd'hui : la série compte aujourd'hui ; sinon, aujourd'hui serait le jour suivant.
+  const day = progress.today.mobileApp ? progress.mobileStreak : progress.mobileStreak + 1;
+  return XBOX_MOBILE_DAYS[Math.min(Math.max(day, 1), 5) - 1];
+}
 
 function xboxTier() {
   return XBOX_TIER[state.settings?.subscription] ?? 0;
@@ -635,7 +645,7 @@ function renderXbox(progress) {
     },
       h("span", { class: "state" + (done ? " done" : "") }),
       h("span", { class: "xq-text" }, h("b", {}, q.title), h("span", { class: "muted small" }, q.desc)),
-      h("span", { class: "pts" }, `+${q.pts[tier]}`));
+      h("span", { class: "pts" }, `+${xboxDailyPoints(q, progress, tier)}`));
   }));
 
   // Séries de la semaine
