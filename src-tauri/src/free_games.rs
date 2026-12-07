@@ -49,6 +49,10 @@ pub struct FreeGames {
     /// Jeux du catalogue examinés, et jeux dont le prix n'a pas pu être lu.
     pub checked: usize,
     pub unknown: usize,
+    /// Identifiant d'installation Windows (`PackageFamilyName`) de chaque jeu du catalogue
+    /// Game Pass, et s'il est gratuit : sert à repérer les jeux installés.
+    #[serde(skip_serializing)]
+    pub families: BTreeMap<String, bool>,
 }
 
 static CACHE: Mutex<Option<(Instant, FreeGames)>> = Mutex::new(None);
@@ -110,6 +114,7 @@ async fn fetch(client: &reqwest::Client) -> Result<FreeGames, String> {
         .collect();
     let mut games = Vec::new();
     let mut unknown = 0;
+    let mut families = BTreeMap::new();
     for task in tasks {
         let json = task.await.map_err(|e| e.to_string())??;
         for product in json
@@ -118,7 +123,15 @@ async fn fetch(client: &reqwest::Client) -> Result<FreeGames, String> {
             .into_iter()
             .flatten()
         {
-            match public_price(product) {
+            let price = public_price(product);
+            if let Some(family) = product
+                .pointer("/Properties/PackageFamilyName")
+                .and_then(Value::as_str)
+                .filter(|f| !f.is_empty())
+            {
+                families.insert(family.to_string(), price == Some(0.0));
+            }
+            match price {
                 Some(0.0) => {
                     if let Some(game) = free_game(product, &platforms) {
                         games.push(game);
@@ -144,6 +157,7 @@ async fn fetch(client: &reqwest::Client) -> Result<FreeGames, String> {
         }
     });
     Ok(FreeGames {
+        families,
         checked: ids.len(),
         unknown,
         games,

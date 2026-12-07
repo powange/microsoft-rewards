@@ -3,6 +3,7 @@ mod catalog;
 mod flight;
 mod free_games;
 mod gamepass;
+mod installed_games;
 mod mini;
 mod reminders;
 mod rewards;
@@ -582,6 +583,23 @@ async fn free_game_pass_games(
     free_games::list(&client, force).await
 }
 
+/// Jeux du Store et de l'app Xbox installés sur ce PC (catalogue Game Pass lu au besoin).
+#[tauri::command]
+async fn installed_games(app: AppHandle) -> Result<Vec<installed_games::InstalledGame>, String> {
+    let client = app.state::<AppState>().http.clone();
+    // Sans le catalogue (hors ligne), seuls les jeux qui portent la configuration Xbox sont listés.
+    let catalog = free_games::list(&client, false)
+        .await
+        .map(|c| c.families)
+        .unwrap_or_default();
+    installed_games::list(catalog).await
+}
+
+#[tauri::command]
+fn launch_game(app_id: String) -> Result<(), String> {
+    installed_games::launch(&app_id)
+}
+
 #[tauri::command]
 fn get_goal(state: State<AppState>) -> Option<store::Goal> {
     state.store.goal()
@@ -949,6 +967,8 @@ pub fn run() {
             import_my_searches,
             detect_subscription,
             free_game_pass_games,
+            installed_games,
+            launch_game,
             subscription_checked,
             hide_mini,
         ])

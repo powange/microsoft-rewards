@@ -98,6 +98,7 @@
             <div class="panel-head">
               <h2>Quêtes Xbox</h2>
               <span class="btnrow">
+                <button class="btn primary" id="launch-game-btn" type="button">Lancer un jeu</button>
                 <button class="btn" id="free-games-btn" type="button">Jeux Game Pass gratuits</button>
                 <button class="btn" id="open-xbox">Ouvrir l'app Xbox</button>
               </span>
@@ -334,6 +335,17 @@
     </div>
     <ul class="free-games" id="free-games-list"></ul>
     <p class="muted small" id="free-games-note"></p>
+  </dialog>
+
+  <dialog id="launch-dialog" class="dialog" aria-labelledby="launch-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="launch-title">Lancer un jeu installé</h2>
+        <p class="muted small">Jeux du Microsoft Store et de l'app Xbox installés sur ce PC. Jouer 15 minutes à l'un d'eux compte pour « Jouer à un jeu PC » et le bonus hebdomadaire ; un jeu Game Pass compte aussi pour les packs du mois.</p>
+      </div>
+      <button class="icon-btn" id="launch-close" type="button" aria-label="Fermer">✕</button>
+    </div>
+    <ul class="free-games" id="launch-list"></ul>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

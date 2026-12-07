@@ -1469,6 +1469,39 @@ for (const b of document.querySelectorAll("#free-games-dialog [data-platform]"))
   b.addEventListener("click", () => { freeGames.platform = b.dataset.platform; renderFreeGames(); });
 }
 
+// ---------- Lancer un jeu installé ----------
+
+async function openLaunchDialog() {
+  const list = $("launch-list");
+  $("launch-dialog").showModal();
+  list.replaceChildren(h("li", { class: "empty muted" }, "Recherche des jeux installés…"));
+  try {
+    const games = await invoke("installed_games");
+    list.replaceChildren(...(games.length ? games.map((g) => h("li", {},
+      h("span", { class: "img game-icon", "aria-hidden": "true" }, "🎮"),
+      h("div", { class: "free-game-text" },
+        h("b", {}, g.name),
+        h("span", { class: "muted small" }, [g.gamePass ? "Game Pass" : "Jeu Xbox / Store", g.free ? "gratuit" : null].filter(Boolean).join(" · ")),
+        playedThisMonth(g.name) ? h("span", { class: "tag" }, "Joué ce mois-ci ✓") : null),
+      h("div", { class: "free-game-actions" },
+        h("button", { class: "btn small primary", type: "button", onclick: async () => {
+          try {
+            await invoke("launch_game", { appId: g.appId });
+            toast(`${g.name} se lance. Jouez 15 minutes pour la quête du jour.`);
+            $("launch-dialog").close();
+          } catch (err) {
+            toast(String(err));
+          }
+        } }, "Lancer ▸"))))
+      : [h("li", { class: "empty muted" }, "Aucun jeu du Store ou de l'app Xbox installé n'a été trouvé. Les jeux Game Pass gratuits s'installent depuis « Jeux Game Pass gratuits ».")]));
+  } catch (err) {
+    list.replaceChildren(h("li", { class: "empty muted" }, `Liste des jeux indisponible : ${err}`));
+  }
+}
+
+$("launch-game-btn").addEventListener("click", openLaunchDialog);
+$("launch-close").addEventListener("click", () => $("launch-dialog").close());
+
 // ---------- Formule Game Pass (N4) ----------
 
 const checkedFormat = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "long" });
