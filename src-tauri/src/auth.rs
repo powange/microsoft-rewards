@@ -532,11 +532,21 @@ static LIVE_GEOMETRY: Mutex<Vec<(&'static str, crate::store::WindowGeometry)>> =
 fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'static str) {
     use crate::store::WindowGeometry;
     use tauri::{PhysicalPosition, PhysicalSize};
-    let store_geometry = window
-        .app_handle()
-        .state::<crate::AppState>()
-        .store
-        .window_geometry(kind);
+    // La fenêtre précédente peut être encore ouverte (une recherche en remplace une autre) :
+    // sa place n'est pas encore enregistrée, on prend celle retenue en mémoire.
+    let live_geometry = LIVE_GEOMETRY
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, g)| *g);
+    let store_geometry = live_geometry.or_else(|| {
+        window
+            .app_handle()
+            .state::<crate::AppState>()
+            .store
+            .window_geometry(kind)
+    });
     if let Some(g) = store_geometry {
         let on_screen = window
             .available_monitors()
