@@ -314,22 +314,36 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
   document.getElementById("rewards-autoplay-searches")?.remove();
   // « Recherches associées » de la page de résultats : liens vers d'autres recherches Bing.
   const related = () => {
-    const queries = new Set();
+    const current = (new URL(location.href).searchParams.get("q") || "").trim().toLowerCase();
+    const queries = new Map();
+    // Bing fait passer ses liens par une redirection /ck/a?…&u=a1<adresse en base64>.
+    const target = (href) => {
+      const u = new URL(href, location.href);
+      if (u.pathname !== "/ck/a") return u;
+      const enc = u.searchParams.get("u") || "";
+      if (!enc.startsWith("a1")) return null;
+      const b64 = enc.slice(2).replace(/-/g, "+").replace(/_/g, "/");
+      const bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - b64.length % 4) % 4)), (c) => c.charCodeAt(0));
+      return new URL(new TextDecoder().decode(bytes), location.href);
+    };
     const add = (a) => {
       try {
-        const u = new URL(a.href, location.href);
-        const q = u.searchParams.get("q");
-        if (u.pathname === "/search" && q && q !== new URL(location.href).searchParams.get("q")) queries.add(q.trim());
+        const u = target(a.getAttribute("href") || "");
+        const q = (u?.searchParams.get("q") || "").trim();
+        if (!u || !/(^|\.)bing\.com$/.test(u.hostname) || u.pathname !== "/search" || !q) return;
+        if (u.searchParams.has("filters") || q.toLowerCase() === current) return;
+        queries.set(q.toLowerCase(), q);
       } catch {}
     };
-    const headings = [...document.querySelectorAll("h2, h3")]
-      .filter((h) => /recherches associ|related searches/i.test(h.textContent || ""));
-    for (const h of headings) {
-      const box = h.closest(".b_rs, .b_ans, li, aside, section, div") || h.parentElement;
-      box?.querySelectorAll("a[href]").forEach(add);
+    const boxes = new Set(document.querySelectorAll("#brsv3, #inline_rs, .b_rs, .b_rrsr, .richrswrapper,"
+      + " [aria-label*='Recherches associ' i], [aria-label*='Related searches' i]"));
+    for (const h of document.querySelectorAll("h2, h3")) {
+      if (!/recherches associ|related searches/i.test(h.textContent || "")) continue;
+      const box = h.closest(".b_rs, .b_ans, aside, section") || h.parentElement;
+      if (box) boxes.add(box);
     }
-    document.querySelectorAll(".b_rs a[href], .b_rrsr a[href], #brsv3 a[href]").forEach(add);
-    return [...queries].filter(Boolean);
+    for (const box of boxes) box.querySelectorAll("a[href]").forEach(add);
+    return [...queries.values()];
   };
   const bar = document.createElement("div");
   bar.id = "rewards-autoplay-searches";
@@ -390,7 +404,7 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
     if (found) relatedButton.textContent = "Recherche associée au hasard (" + found + ") ▸";
     // Sans liste ni recherches associées, le bandeau n'a rien à proposer.
     bar.style.display = !info.query && !found ? "none" : "flex";
-    if (Date.now() - started < 8000) setTimeout(watch, 700);
+    if (Date.now() - started < 15000) setTimeout(watch, 700);
   };
   bar.style.display = info.query ? "flex" : "none";
   document.body.append(bar);
@@ -436,6 +450,21 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     let _ = window.eval(MY_SEARCH_SCRIPT.replace("__INFO__", &info.to_string()));
 }
 
+/// Lance une recherche libre dans une fenêtre Bing neuve (la précédente est fermée). Lancée
+/// depuis la fenêtre Rewards partie sur Bing, celle-ci ne sert plus à rien : elle est fermée
+/// aussi, sauf pendant une session guidée, qui en a besoin.
+fn open_free_search<R: Runtime>(app: &AppHandle<R>, from: &str, target: Url) {
+    if let Err(err) = open_search_window(app, SearchSource::Direct(target)) {
+        log::warn!("Fenêtre de recherche impossible à créer : {err}");
+        return;
+    }
+    if from == SITE_LABEL && GUIDE.lock().unwrap().is_none() {
+        if let Some(site) = app.get_webview_window(SITE_LABEL) {
+            let _ = site.close();
+        }
+    }
+}
+
 /// Boutons du bandeau « Mes recherches ». Renvoie `true` si la navigation était l'un d'eux.
 fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> bool {
     let store = &app.state::<crate::AppState>().store;
@@ -454,11 +483,8 @@ fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) 
                 .append_pair("q", &query)
                 .append_pair("form", "QBRE");
             let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(err) = open_search_window(&app, SearchSource::Direct(target)) {
-                    log::warn!("Fenêtre de recherche impossible à créer : {err}");
-                }
-            });
+            let label = label.to_string();
+            tauri::async_runtime::spawn(async move { open_free_search(&app, &label, target) });
         }
         return true;
     }
@@ -484,10 +510,7 @@ fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) 
                 .query_pairs_mut()
                 .append_pair("q", &next.query)
                 .append_pair("form", "QBLH");
-            // Chaque recherche dans une fenêtre Bing neuve : la précédente est fermée.
-            if let Err(err) = open_search_window(&app, SearchSource::Direct(target)) {
-                log::warn!("Fenêtre de recherche impossible à créer : {err}");
-            }
+            open_free_search(&app, &label, target);
         } else if let Ok(current) = window.url() {
             show_my_search_bar(&window, &current);
         }
