@@ -527,6 +527,43 @@ const GEOMETRY_SEARCH: &str = "search";
 static LIVE_GEOMETRY: Mutex<Vec<(&'static str, crate::store::WindowGeometry)>> =
     Mutex::new(Vec::new());
 
+/// Retient la place actuelle d'une fenêtre encore ouverte (agrandie : sa place d'avant,
+/// avec le mode agrandi).
+fn keep_live_geometry<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    kind: &'static str,
+    fallback: Option<crate::store::WindowGeometry>,
+) {
+    use crate::store::WindowGeometry;
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let mut live = LIVE_GEOMETRY.lock().unwrap();
+    let previous = live.iter().find(|(k, _)| *k == kind).map(|(_, g)| *g);
+    let geometry = if window.is_maximized().unwrap_or(false) {
+        match previous.or(fallback) {
+            Some(g) => WindowGeometry {
+                maximized: true,
+                ..g
+            },
+            None => return,
+        }
+    } else {
+        match (window.outer_position(), window.inner_size()) {
+            (Ok(pos), Ok(size)) => WindowGeometry {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+                maximized: false,
+            },
+            _ => return,
+        }
+    };
+    live.retain(|(k, _)| *k != kind);
+    live.push((kind, geometry));
+}
+
 /// Remet la fenêtre à sa dernière taille et position (écran compris), si cet écran est
 /// toujours branché, puis retient ses déplacements pour la prochaine ouverture.
 fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'static str) {
@@ -558,8 +595,9 @@ fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'stati
                 x >= p.x && y >= p.y && x < p.x + size.width as i32 && y < p.y + size.height as i32
             });
         if on_screen {
-            let _ = window.set_size(PhysicalSize::new(g.width, g.height));
+            // La position d'abord : changer d'écran peut redimensionner la fenêtre (échelle).
             let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+            let _ = window.set_size(PhysicalSize::new(g.width, g.height));
             if g.maximized {
                 let _ = window.maximize();
             }
@@ -568,34 +606,7 @@ fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'stati
     let tracked = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-            if tracked.is_minimized().unwrap_or(false) {
-                return;
-            }
-            let mut live = LIVE_GEOMETRY.lock().unwrap();
-            let previous = live.iter().find(|(k, _)| *k == kind).map(|(_, g)| *g);
-            let geometry = if tracked.is_maximized().unwrap_or(false) {
-                // Agrandie : on garde la place d'avant, pour la retrouver en la restaurant.
-                match previous.or(store_geometry) {
-                    Some(g) => WindowGeometry {
-                        maximized: true,
-                        ..g
-                    },
-                    None => return,
-                }
-            } else {
-                match (tracked.outer_position(), tracked.inner_size()) {
-                    (Ok(pos), Ok(size)) => WindowGeometry {
-                        x: pos.x,
-                        y: pos.y,
-                        width: size.width,
-                        height: size.height,
-                        maximized: false,
-                    },
-                    _ => return,
-                }
-            };
-            live.retain(|(k, _)| *k != kind);
-            live.push((kind, geometry));
+            keep_live_geometry(&tracked, kind, store_geometry);
         }
         WindowEvent::Destroyed => {
             let live = LIVE_GEOMETRY.lock().unwrap();
@@ -683,6 +694,8 @@ fn open_search_window<R: Runtime>(
 ) -> tauri::Result<tauri::WebviewWindow<R>> {
     for (label, window) in app.webview_windows() {
         if label.starts_with(SEARCH_LABEL) {
+            // La nouvelle fenêtre prend la place exacte de celle qu'elle remplace.
+            keep_live_geometry(&window, GEOMETRY_SEARCH, None);
             let _ = window.close();
         }
     }
@@ -700,9 +713,11 @@ fn open_search_window<R: Runtime>(
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(start))
         .title("Recherche Bing")
         .inner_size(1100.0, 820.0);
+    // Ouverte par l'application : cachée le temps d'être mise à sa place.
+    let direct = matches!(source, SearchSource::Direct(_));
     builder = match source {
         SearchSource::Popup(features) => builder.window_features(features),
-        SearchSource::Direct(_) => builder.center(),
+        SearchSource::Direct(_) => builder.center().visible(false),
     };
     builder
         .on_navigation(move |url| !handle_my_search_nav(&nav_handle, &nav_label, url))
@@ -730,7 +745,13 @@ fn open_search_window<R: Runtime>(
             show_my_search_bar(&window, payload.url());
         })
         .build()
-        .inspect(|window| remember_geometry(window, GEOMETRY_SEARCH))
+        .inspect(|window| {
+            remember_geometry(window, GEOMETRY_SEARCH);
+            if direct {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        })
 }
 
 /// Fermeture de la fenêtre Rewards par l'application elle-même (tâche suivante).
