@@ -633,8 +633,8 @@ fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'stati
             .store
             .window_geometry(kind)
     });
-    if let Some(g) = store_geometry {
-        let on_screen = window
+    let target = store_geometry.filter(|g| {
+        window
             .available_monitors()
             .unwrap_or_default()
             .iter()
@@ -642,8 +642,10 @@ fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'stati
                 let (p, size) = (m.position(), m.size());
                 let (x, y) = (g.x + 60, g.y + 20);
                 x >= p.x && y >= p.y && x < p.x + size.width as i32 && y < p.y + size.height as i32
-            });
-        if on_screen {
+            })
+    });
+    let place = move |window: &tauri::WebviewWindow<R>| {
+        if let Some(g) = target {
             // La position d'abord : changer d'écran peut redimensionner la fenêtre (échelle).
             let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
             let _ = window.set_size(PhysicalSize::new(g.width, g.height));
@@ -651,10 +653,25 @@ fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'stati
                 let _ = window.maximize();
             }
         }
+    };
+    place(window);
+    // Juste après la création, WebView2 peut encore déplacer la fenêtre (une fenêtre ouverte
+    // par le site prend la place de celle qui l'ouvre) : ces mouvements ne sont pas retenus,
+    // et la place voulue est remise une fois la fenêtre installée.
+    let settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (window, settled) = (window.clone(), settled.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            place(&window);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            settled.store(true, Ordering::SeqCst);
+            keep_live_geometry(&window, kind, store_geometry);
+        });
     }
     let tracked = window.clone();
     window.on_window_event(move |event| match event {
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) if settled.load(Ordering::SeqCst) => {
             keep_live_geometry(&tracked, kind, store_geometry);
         }
         WindowEvent::Destroyed => {
