@@ -62,6 +62,10 @@ pub struct Settings {
     pub my_searches: Vec<String>,
     /// Ordre mélangé chaque jour plutôt que l'ordre de la liste.
     pub my_searches_shuffle: bool,
+    /// Le bandeau propose aussi les tendances du jour de Bing (à part de la liste).
+    pub search_trends: bool,
+    /// Le bandeau propose une recherche associée de la page Bing affichée.
+    pub search_related: bool,
     pub subscription: Subscription,
     pub auto_check_updates: bool,
     /// Délai entre deux recherches de mise à jour, en minutes.
@@ -99,6 +103,8 @@ impl Default for Settings {
             birthday: String::new(),
             my_searches: Vec::new(),
             my_searches_shuffle: false,
+            search_trends: true,
+            search_related: true,
             subscription: Subscription::None,
             auto_check_updates: true,
             update_check_interval_minutes: 360,
@@ -145,6 +151,9 @@ pub struct MySearchState {
     pub position: usize,
     pub day: Option<NaiveDate>,
     pub done_today: u32,
+    /// Tendances Bing déjà lancées ce jour-là, pour ne pas les reproposer.
+    pub trends_day: Option<NaiveDate>,
+    pub trends_done: Vec<String>,
 }
 
 /// Position et taille d'une fenêtre (pixels physiques, coordonnées du bureau, écran compris).
@@ -615,6 +624,35 @@ impl Store {
         }
         data.my_search.done_today += 1;
         self.save(&data);
+    }
+
+    /// Première tendance de `trends` pas encore lancée aujourd'hui.
+    pub fn next_trend(&self, trends: &[String]) -> Option<String> {
+        let data = self.data.lock().unwrap();
+        let today = Local::now().date_naive();
+        let done: &[String] = if data.my_search.trends_day == Some(today) {
+            &data.my_search.trends_done
+        } else {
+            &[]
+        };
+        trends
+            .iter()
+            .find(|t| !done.iter().any(|d| d.eq_ignore_ascii_case(t)))
+            .cloned()
+    }
+
+    /// Retient une tendance lancée aujourd'hui et la compte parmi les recherches du jour.
+    pub fn mark_trend(&self, trend: &str) {
+        let today = Local::now().date_naive();
+        {
+            let mut data = self.data.lock().unwrap();
+            if data.my_search.trends_day != Some(today) {
+                data.my_search.trends_day = Some(today);
+                data.my_search.trends_done.clear();
+            }
+            data.my_search.trends_done.push(trend.to_string());
+        }
+        self.count_other_search();
     }
 
     /// Passe à la recherche suivante ; `launched` : la recherche a été lancée (sinon passée).

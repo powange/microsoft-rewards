@@ -389,6 +389,12 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
     if (list.length) go("related-search", list[Math.floor(Math.random() * list.length)])();
   };
   bar.append(relatedButton);
+  // Tendance du jour de Bing : à part de la liste, proposée une par une.
+  if (info.trend) {
+    const trend = button("Tendance Bing : « " + info.trend + " » ▸", !info.query);
+    trend.onclick = go("trend-search", info.trend);
+    bar.append(trend);
+  }
   if (info.query) {
     const skip = document.createElement("button");
     skip.type = "button";
@@ -399,14 +405,14 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
   }
   const started = Date.now();
   const watch = () => {
-    const found = related().length;
+    const found = info.related ? related().length : 0;
     relatedButton.hidden = !found;
     if (found) relatedButton.textContent = "Recherche associée au hasard (" + found + ") ▸";
-    // Sans liste ni recherches associées, le bandeau n'a rien à proposer.
-    bar.style.display = !info.query && !found ? "none" : "flex";
+    // Sans liste, tendance ni recherches associées, le bandeau n'a rien à proposer.
+    bar.style.display = !info.query && !info.trend && !found ? "none" : "flex";
     if (Date.now() - started < 15000) setTimeout(watch, 700);
   };
-  bar.style.display = info.query ? "flex" : "none";
+  bar.style.display = info.query || info.trend ? "flex" : "none";
   document.body.append(bar);
   watch();
 })();"##;
@@ -420,7 +426,8 @@ fn is_search_to_earn(title: &str) -> bool {
     t.contains("rechercher pour gagner") || t.contains("search to earn")
 }
 
-/// Affiche le bandeau « Mes recherches » sur une page Bing si la liste n'est pas vide.
+/// Affiche le bandeau « Mes recherches » sur une page Bing : prochaine recherche de la liste,
+/// tendance du jour de Bing et recherche associée de la page, selon les réglages.
 fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     if !MY_SEARCH_MODE.load(Ordering::SeqCst) {
         return;
@@ -432,8 +439,29 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     let app = window.app_handle();
     let state = app.state::<crate::AppState>();
     let next = state.store.next_search();
-    // Sans liste, le bandeau ne sert que sur une page de résultats (recherches associées).
-    if next.is_none() && !url.path().starts_with("/search") {
+    let settings = state.store.settings();
+    let trend = if settings.search_trends {
+        match crate::trends::cached() {
+            Some(list) => state.store.next_trend(&list),
+            None => {
+                // Tendances pas encore lues : le bandeau est remis une fois qu'elles le sont.
+                let client = state.http.clone();
+                let (window, url) = (window.clone(), url.clone());
+                tauri::async_runtime::spawn(async move {
+                    if !crate::trends::refresh(&client).await.is_empty()
+                        && window.url().is_ok_and(|u| u == url)
+                    {
+                        show_my_search_bar(&window, &url);
+                    }
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let related = settings.search_related && url.path().starts_with("/search");
+    if next.is_none() && trend.is_none() && !related {
         return;
     }
     let pc = state.summary.lock().unwrap().as_ref().and_then(|s| {
@@ -444,6 +472,8 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     });
     let info = serde_json::json!({
         "query": next.map(|n| n.query),
+        "trend": trend,
+        "related": related,
         "doneToday": state.store.searches_done_today(),
         "pc": pc,
     });
@@ -482,6 +512,26 @@ fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) 
                 .query_pairs_mut()
                 .append_pair("q", &query)
                 .append_pair("form", "QBRE");
+            let app = app.clone();
+            let label = label.to_string();
+            tauri::async_runtime::spawn(async move { open_free_search(&app, &label, target) });
+        }
+        return true;
+    }
+    // Tendance du jour de Bing : seules celles lues chez Bing sont acceptées.
+    if url.path() == "/__rewards-autoplay/trend-search" {
+        let query = url
+            .query_pairs()
+            .find(|(k, _)| k == "q")
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|q| crate::trends::contains(q));
+        if let Some(query) = query {
+            store.mark_trend(&query);
+            let mut target = Url::parse("https://www.bing.com/search").unwrap();
+            target
+                .query_pairs_mut()
+                .append_pair("q", &query)
+                .append_pair("form", "QBLH");
             let app = app.clone();
             let label = label.to_string();
             tauri::async_runtime::spawn(async move { open_free_search(&app, &label, target) });

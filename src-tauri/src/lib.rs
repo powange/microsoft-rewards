@@ -10,6 +10,7 @@ mod rewards;
 mod store;
 mod streaks;
 mod tray;
+mod trends;
 mod updater;
 mod xbox;
 

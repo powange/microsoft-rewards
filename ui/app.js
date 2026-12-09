@@ -1287,6 +1287,8 @@ async function saveSettings(control) {
     birthday: $("birthday").value ? $("birthday").value.slice(5) : "",
     mySearches: mySearchLines(),
     mySearchesShuffle: $("my-searches-shuffle").checked,
+    searchTrends: $("search-trends").checked,
+    searchRelated: $("search-related").checked,
     streakReminderTime: $("streak-reminder-time").value || "22:00",
     subscription: $("subscription").value,
     autoCheckUpdates: $("auto-update").checked,
@@ -1323,6 +1325,8 @@ function renderSettings(settings) {
   $("birthday").value = settings.birthday ? `2000-${settings.birthday}` : "";
   $("my-searches").value = (settings.mySearches ?? []).join("\n");
   $("my-searches-shuffle").checked = settings.mySearchesShuffle;
+  $("search-trends").checked = settings.searchTrends;
+  $("search-related").checked = settings.searchRelated;
   renderMySearchesCount();
   $("streak-reminder-time").value = settings.streakReminderTime;
   $("subscription").value = settings.subscription;
@@ -1382,7 +1386,7 @@ function refreshMinutesInput() {
   return minutes;
 }
 
-for (const id of ["reminder-time", "remind-bing", "remind-xbox", "remind-streaks", "notify-unlocks", "notify-expiring", "notify-new-searches", "remind-streaks-evening", "streak-reminder-time", "notify-level", "weekly-summary", "auto-xbox-days", "xbox-pc", "xbox-console", "xbox-mobile", "birthday", "my-searches", "my-searches-shuffle", "subscription", "auto-update", "update-interval", "auto-install", "refresh-interval"]) {
+for (const id of ["reminder-time", "remind-bing", "remind-xbox", "remind-streaks", "notify-unlocks", "notify-expiring", "notify-new-searches", "remind-streaks-evening", "streak-reminder-time", "notify-level", "weekly-summary", "auto-xbox-days", "xbox-pc", "xbox-console", "xbox-mobile", "birthday", "my-searches", "my-searches-shuffle", "search-trends", "search-related", "subscription", "auto-update", "update-interval", "auto-install", "refresh-interval"]) {
   $(id).addEventListener("change", () => saveSettings($(id)));
 }
 
