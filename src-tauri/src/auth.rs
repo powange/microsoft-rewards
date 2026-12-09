@@ -567,7 +567,6 @@ fn keep_live_geometry<R: Runtime>(
 /// Remet la fenêtre à sa dernière taille et position (écran compris), si cet écran est
 /// toujours branché, puis retient ses déplacements pour la prochaine ouverture.
 fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'static str) {
-    use crate::store::WindowGeometry;
     use tauri::{PhysicalPosition, PhysicalSize};
     // La fenêtre précédente peut être encore ouverte (une recherche en remplace une autre) :
     // sa place n'est pas encore enregistrée, on prend celle retenue en mémoire.
