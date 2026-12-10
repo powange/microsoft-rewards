@@ -355,8 +355,8 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
   const head = document.createElement("div");
   head.style.cssText = "display:flex;justify-content:space-between;gap:12px;color:#b8c7bf;font-size:12px";
   const stats = document.createElement("span");
-  stats.textContent = "Mes recherches · " + info.doneToday + " lancée" + (info.doneToday > 1 ? "s" : "")
-    + " aujourd'hui" + (info.pc ? " · " + info.pc : "");
+  stats.id = "rewards-autoplay-stats";
+  stats.textContent = info.stats;
   const close = document.createElement("button");
   close.type = "button";
   close.textContent = "×";
@@ -376,25 +376,43 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
       + (primary ? "background:#4cc28a;color:#0b130f" : "background:#2d3b33;color:#fff");
     return b;
   };
-  if (info.query) {
-    const search = button("Rechercher « " + info.query + " » ▸", true);
-    search.onclick = go("my-search");
-    bar.append(search);
-  }
+  // Microsoft ne compte pas une recherche lancée quelques secondes à peine après la
+  // précédente : les boutons attendent la fin du délai.
+  const ready = Date.now() + (info.waitMs || 0);
+  const actions = [];
+  const action = (b, run) => {
+    actions.push(b);
+    b.onclick = () => { if (Date.now() >= ready) run(); };
+    return b;
+  };
+  const wait = document.createElement("div");
+  wait.style.cssText = "color:#f3c969;font-size:12px";
+  if (info.query) bar.append(action(button("Rechercher « " + info.query + " » ▸", true), go("my-search")));
   // Recherche associée tirée au hasard au moment du clic (la section peut s'afficher après coup).
   const relatedButton = button("Recherche associée au hasard ▸", !info.query);
   relatedButton.hidden = true;
-  relatedButton.onclick = () => {
+  action(relatedButton, () => {
     const list = related();
     if (list.length) go("related-search", list[Math.floor(Math.random() * list.length)])();
-  };
+  });
   bar.append(relatedButton);
   // Tendance du jour de Bing : à part de la liste, proposée une par une.
   if (info.trend) {
-    const trend = button("Tendance Bing : « " + info.trend + " » ▸", !info.query);
-    trend.onclick = go("trend-search", info.trend);
-    bar.append(trend);
+    bar.append(action(button("Tendance Bing : « " + info.trend + " » ▸", !info.query), go("trend-search", info.trend)));
   }
+  bar.append(wait);
+  const countdown = () => {
+    const left = Math.ceil((ready - Date.now()) / 1000);
+    for (const b of actions) {
+      b.disabled = left > 0;
+      b.style.opacity = left > 0 ? "0.5" : "1";
+      b.style.cursor = left > 0 ? "default" : "pointer";
+    }
+    wait.hidden = left <= 0;
+    wait.textContent = "Patientez " + left + " s : Microsoft ne compte pas une recherche trop rapprochée de la précédente.";
+    if (left > 0) setTimeout(countdown, 250);
+  };
+  countdown();
   if (info.query) {
     const skip = document.createElement("button");
     skip.type = "button";
@@ -464,20 +482,67 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     if next.is_none() && trend.is_none() && !related {
         return;
     }
+    let info = serde_json::json!({
+        "query": next.map(|n| n.query),
+        "trend": trend,
+        "related": related,
+        "stats": bar_stats(app),
+        "waitMs": search_wait(url).as_millis() as u64,
+    });
+    let _ = window.eval(MY_SEARCH_SCRIPT.replace("__INFO__", &info.to_string()));
+}
+
+/// Écart minimal entre deux recherches pour que Microsoft les compte toutes les deux
+/// (constaté : 6 à 7 secondes ; on garde une marge).
+const SEARCH_SPACING: std::time::Duration = std::time::Duration::from_secs(8);
+/// Dernière page de résultats Bing chargée, et quand.
+static LAST_SEARCH_PAGE: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+
+/// Temps à attendre avant de proposer une nouvelle recherche, compté depuis le chargement de
+/// la dernière page de résultats (une page déjà vue, où le bandeau est remis, ne compte pas).
+fn search_wait(url: &Url) -> std::time::Duration {
+    let mut last = LAST_SEARCH_PAGE.lock().unwrap();
+    if url.path().starts_with("/search") && last.as_ref().is_none_or(|(u, _)| u != url.as_str()) {
+        *last = Some((url.to_string(), std::time::Instant::now()));
+    }
+    last.as_ref()
+        .map(|(_, at)| SEARCH_SPACING.saturating_sub(at.elapsed()))
+        .unwrap_or_default()
+}
+
+/// Ligne du haut du bandeau : recherches lancées aujourd'hui et points PC du jour.
+fn bar_stats<R: Runtime>(app: &AppHandle<R>) -> String {
+    let state = app.state::<crate::AppState>();
+    let done = state.store.searches_done_today();
+    let mut text = format!(
+        "Mes recherches · {done} lancée{} aujourd'hui",
+        if done > 1 { "s" } else { "" }
+    );
     let pc = state.summary.lock().unwrap().as_ref().and_then(|s| {
         s.searches
             .iter()
             .find(|c| !c.label.to_lowercase().contains("mobile"))
             .map(|c| format!("PC {} / {} pts", c.progress, c.max))
     });
-    let info = serde_json::json!({
-        "query": next.map(|n| n.query),
-        "trend": trend,
-        "related": related,
-        "doneToday": state.store.searches_done_today(),
-        "pc": pc,
-    });
-    let _ = window.eval(MY_SEARCH_SCRIPT.replace("__INFO__", &info.to_string()));
+    if let Some(pc) = pc {
+        text.push_str(" · ");
+        text.push_str(&pc);
+    }
+    text
+}
+
+/// Les points viennent d'être relus : le bandeau déjà affiché dans les fenêtres Bing est mis
+/// à jour (il n'est sinon calculé qu'au chargement de la page, avant que la recherche compte).
+pub fn update_search_bars<R: Runtime>(app: &AppHandle<R>) {
+    let text = serde_json::to_string(&bar_stats(app)).unwrap_or_default();
+    let script = format!(
+        "(() => {{ const s = document.getElementById(\"rewards-autoplay-stats\"); if (s) s.textContent = {text}; }})();"
+    );
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(SEARCH_LABEL) || label == SITE_LABEL {
+            let _ = window.eval(&script);
+        }
+    }
 }
 
 /// Lance une recherche libre dans une fenêtre Bing neuve (la précédente est fermée). Lancée

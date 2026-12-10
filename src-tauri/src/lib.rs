@@ -200,6 +200,7 @@ async fn refresh_now<R: Runtime>(app: &AppHandle<R>) -> Result<RewardsSummary, F
     match &result {
         Ok(summary) => {
             *state.summary.lock().unwrap() = Some(summary.clone());
+            auth::update_search_bars(app);
             tray::set_status(
                 app,
                 summary.available_points,
