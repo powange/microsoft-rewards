@@ -433,6 +433,16 @@ const MY_SEARCH_SCRIPT: &str = r##"(() => {
   bar.style.display = info.query || info.trend ? "flex" : "none";
   document.body.append(bar);
   watch();
+  // Certaines pages de Bing (réponse IA d'une question…) se reconstruisent après le
+  // chargement et effacent le bandeau : il est remis tant qu'il n'a pas été fermé.
+  let closed = false;
+  close.addEventListener("click", () => { closed = true; });
+  const keep = setInterval(() => {
+    if (closed || document.getElementById("rewards-autoplay-searches") !== null && !bar.isConnected) {
+      return clearInterval(keep);
+    }
+    if (!bar.isConnected && document.body) document.body.append(bar);
+  }, 1000);
 })();"##;
 
 /// Recherches libres en cours : le bandeau « Mes recherches » est proposé.
