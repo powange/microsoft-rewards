@@ -851,6 +851,7 @@ fn open_search_window<R: Runtime>(
     };
     let nav_handle = app.clone();
     let nav_label = label.clone();
+    let popup_label = label.clone();
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(start))
         .title("Recherche Bing")
         .inner_size(1100.0, 820.0);
@@ -867,13 +868,21 @@ fn open_search_window<R: Runtime>(
         })
         .on_new_window({
             let handle = app.clone();
+            let label = popup_label;
             move |url, _| {
-                if url.scheme() == "https" {
-                    NewWindowResponse::Allow
+                // Les liens des résultats Bing s'ouvrent dans un nouvel onglet, que WebView2
+                // bloque en silence : ils s'ouvrent dans cette même fenêtre.
+                if url.scheme() == "https" || url.scheme() == "http" {
+                    let (handle, label) = (handle.clone(), label.clone());
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(window) = handle.get_webview_window(&label) {
+                            let _ = window.navigate(url);
+                        }
+                    });
                 } else {
                     launch_edge_link(&handle, &url);
-                    NewWindowResponse::Deny
                 }
+                NewWindowResponse::Deny
             }
         })
         .on_page_load(move |window, payload| {
