@@ -829,6 +829,27 @@ fn after_auto_click<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// Dans les fenêtres de recherche, un lien prévu pour un nouvel onglet (`target="_blank"`,
+/// comme les résultats Bing) s'ouvre dans la même fenêtre : l'ouverture d'un onglet est
+/// empêchée et la page suit le lien. Les scripts de la page voient toujours le clic.
+const SAME_WINDOW_SCRIPT: &str = r#"(() => {
+  if (window.__rewardsAutoplaySameWindow) return;
+  window.__rewardsAutoplaySameWindow = true;
+  const retarget = (e) => {
+    if (e.button > 1 || e.ctrlKey || e.shiftKey || e.metaKey) return;
+    const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
+    if (!a || !/^https?:/i.test(a.href)) return;
+    const target = (a.getAttribute("target") || "").toLowerCase();
+    if (!target || target === "_self") return;
+    e.preventDefault();
+    const href = a.href;
+    // Après les scripts de la page, qui peuvent encore réécrire le lien (suivi des clics).
+    setTimeout(() => { location.href = a.href || href; }, 0);
+  };
+  document.addEventListener("click", retarget, true);
+  document.addEventListener("auxclick", retarget, true);
+})();"#;
+
 fn open_search_window<R: Runtime>(
     app: &AppHandle<R>,
     source: SearchSource,
@@ -870,6 +891,7 @@ fn open_search_window<R: Runtime>(
             let handle = app.clone();
             let label = popup_label;
             move |url, _| {
+                log::info!("Nouvelle fenêtre demandée par la page de recherche : {url}");
                 // Les liens des résultats Bing s'ouvrent dans un nouvel onglet, que WebView2
                 // bloque en silence : ils s'ouvrent dans cette même fenêtre.
                 if url.scheme() == "https" || url.scheme() == "http" {
@@ -890,6 +912,7 @@ fn open_search_window<R: Runtime>(
                 return;
             }
             let _ = handle.emit("rewards-site-navigated", payload.url().as_str());
+            let _ = window.eval(SAME_WINDOW_SCRIPT);
             fill_pending_query(&window, payload.url());
             maybe_close_after_search(&handle, payload.url());
             show_my_search_bar(&window, payload.url());
