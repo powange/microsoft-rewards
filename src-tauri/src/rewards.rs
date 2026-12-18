@@ -407,6 +407,18 @@ pub async fn fetch<R: Runtime>(
         }
     };
 
+    // Certaines cartes (bonus de recherche à durée limitée…) ne sont envoyées que dans les
+    // données que le site redemande après l'affichage (format RSC) : on les y lit aussi.
+    match get_rsc(client, &cookie, &format!("{REWARDS_ORIGIN}earn")).await {
+        Ok(rsc) => {
+            save_diagnostic(app, "earn-rsc", &rsc);
+            if add_missing_cards(&mut summary, &rsc) > 0 {
+                summary.classify_tasks();
+            }
+        }
+        Err(err) => log::info!("Données RSC de /earn illisibles : {err}"),
+    }
+
     // Les étapes de chaque quête ne figurent que sur la page de la quête. Une page lue
     // récemment est reprise si l'avancement affiché sur /earn n'a pas bougé.
     let pages: Vec<_> = summary
@@ -588,6 +600,62 @@ fn save_diagnostic_now<R: Runtime>(app: &AppHandle<R>, name: &str, html: &str) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join(format!("rewards-{name}.html")), html);
     }
+}
+
+/// Données de la page au format RSC de Next.js, comme les redemande le navigateur après
+/// l'affichage. Le texte obtenu a le même format que celui tiré de la page complète.
+async fn get_rsc(client: &reqwest::Client, cookie: &str, url: &str) -> Result<String, FetchError> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let response = client
+        .get(format!("{url}?_rsc={stamp:x}"))
+        .header("Cookie", cookie)
+        .header("Accept", "*/*")
+        .header("RSC", "1")
+        .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .map_err(|e| FetchError::Network(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(FetchError::Http(
+            response.status().as_u16(),
+            url.to_string(),
+        ));
+    }
+    let is_rsc = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.contains("x-component"));
+    if !is_rsc {
+        return Err(FetchError::Unexpected(
+            "réponse qui n'est pas au format RSC".into(),
+        ));
+    }
+    response
+        .text()
+        .await
+        .map_err(|e| FetchError::Network(e.to_string()))
+}
+
+/// Ajoute à « Continuer à gagner » les cartes présentes dans `text` mais absentes du
+/// résumé. Renvoie le nombre de cartes ajoutées.
+fn add_missing_cards(summary: &mut RewardsSummary, text: &str) -> usize {
+    let mut added = 0;
+    for activity in more_activities(text) {
+        let known = summary
+            .daily_set
+            .iter()
+            .chain(&summary.more)
+            .any(|a| a.id == activity.id);
+        if !known {
+            summary.more.push(activity);
+            added += 1;
+        }
+    }
+    added
 }
 
 fn parse(earn_html: &str, dashboard_html: Option<&str>) -> Result<RewardsSummary, FetchError> {
@@ -1516,6 +1584,21 @@ fn as_int(value: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ajoute_les_cartes_des_donnees_rsc() {
+        let mut s = parse(&page(&earn_rows()), None).unwrap();
+        let before = s.more.len();
+        let first = s.more[0].id.clone();
+        let rsc = format!(
+            r#"32:["$","$L52",null,{{"activityCards":[{{"destination":"https://bing.com?form=ML2XQD","imageUrl":"https://bing.com/th?id=OMR.A.png","isCompleted":false,"name":"ww_rewards_banner_search_april_202604","points":100,"title":"Sans blague : gagnez 100 points/jour","description":"Cherchez plus. 12/100 points","offerId":"ww_rewards_banner_search_april_202604"}},{{"title":"Déjà là","points":5,"offerId":"{first}"}}]}}]"#
+        );
+        assert_eq!(add_missing_cards(&mut s, &rsc), 1);
+        assert_eq!(s.more.len(), before + 1);
+        let card = s.more.last().unwrap();
+        assert_eq!(card.points, 100);
+        assert!(!card.complete);
+    }
 
     /// Emballe des lignes du flux Next.js dans une page HTML, comme le fait le site.
     fn page(rows: &str) -> String {
