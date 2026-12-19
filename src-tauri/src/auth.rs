@@ -235,7 +235,8 @@ const GUIDE_SCRIPT: &str = r##"(() => {
 })();"##;
 
 /// Texte à chercher pour une tâche « recherchez sur Bing … », mis dans le champ de recherche
-/// de Bing quand la page s'ouvre. Il n'est jamais envoyé : l'utilisateur valide lui-même.
+/// de Bing quand la page s'ouvre, puis lancé : c'est la suite du clic de l'utilisateur sur la
+/// tâche (une tâche, une recherche).
 static PENDING_QUERY: Mutex<Option<String>> = Mutex::new(None);
 
 /// Préfixe des fenêtres de recherche ouvertes par le site Rewards.
@@ -243,10 +244,22 @@ const SEARCH_LABEL: &str = "bing-search";
 static SEARCH_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Script injecté dans une page Bing : si le champ de recherche est vide, y met `query`,
-/// lui donne le focus et sélectionne le texte, sans lancer la recherche.
+/// lui donne le focus, puis lance la recherche une fois écoulé l'écart minimal avec la
+/// précédente (`__WAIT__`, en millisecondes).
 const FILL_SCRIPT: &str = r##"(() => {
   const query = __QUERY__;
+  const wait = __WAIT__;
   const started = Date.now();
+  // La recherche est lancée comme un appui sur Entrée, une fois écoulé l'écart que Microsoft
+  // demande depuis la recherche précédente (sinon elle ne compte pas).
+  const submit = (box) => {
+    if (box.value.trim() !== query) return;
+    const form = box.form || document.querySelector("#sb_form");
+    if (form && form.requestSubmit) return form.requestSubmit();
+    for (const type of ["keydown", "keypress", "keyup"]) {
+      box.dispatchEvent(new KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+    }
+  };
   const tick = () => {
     const box = document.querySelector("#sb_form_q, textarea[name=q], input[name=q]");
     if (box) {
@@ -254,6 +267,7 @@ const FILL_SCRIPT: &str = r##"(() => {
         const proto = box instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, "value").set.call(box, query);
         box.dispatchEvent(new Event("input", { bubbles: true }));
+        setTimeout(() => submit(box), Math.max(wait, 1200));
       }
       box.focus();
       box.select();
@@ -293,7 +307,8 @@ fn maybe_close_after_search<R: Runtime>(app: &AppHandle<R>, url: &Url) {
     });
 }
 
-/// Remplit le champ de recherche si la page chargée est Bing et qu'un texte est en attente.
+/// Remplit le champ de recherche si la page chargée est Bing et qu'un texte est en attente,
+/// puis lance la recherche.
 fn fill_pending_query<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     let host = url.host_str().unwrap_or_default();
     let is_bing = host == "bing.com" || host == "www.bing.com";
@@ -302,7 +317,12 @@ fn fill_pending_query<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     }
     if let Some(query) = PENDING_QUERY.lock().unwrap().take() {
         let query = serde_json::to_string(&query).unwrap_or_default();
-        let _ = window.eval(FILL_SCRIPT.replace("__QUERY__", &query));
+        let wait = search_wait(url).as_millis().to_string();
+        let _ = window.eval(
+            FILL_SCRIPT
+                .replace("__QUERY__", &query)
+                .replace("__WAIT__", &wait),
+        );
     }
 }
 
@@ -958,8 +978,8 @@ pub async fn close_site_for_next_task<R: Runtime>(app: &AppHandle<R>) {
 /// C'est le site qui valide une activité au moment du clic (le lien de destination seul ne
 /// rapporte rien, il porte souvent `rnoreward=1`). Avec `click`, l'application clique
 /// elle-même sur la tâche qui a ce lien une fois la page chargée ; sinon l'utilisateur clique
-/// dans la fenêtre. Avec `query`, le champ de recherche de la page Bing ouverte ensuite est
-/// prérempli. Chaque page chargée et la fermeture de la fenêtre sont signalées à
+/// dans la fenêtre. Avec `query`, cette recherche est faite dans la page Bing ouverte
+/// ensuite. Chaque page chargée et la fermeture de la fenêtre sont signalées à
 /// l'interface, qui actualise les données.
 pub fn open_site<R: Runtime>(
     app: &AppHandle<R>,

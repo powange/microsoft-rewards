@@ -256,7 +256,7 @@ impl RewardsSummary {
             }
             a.kind = task_kind(a.url.as_deref(), &[&a.title, &a.description]);
             a.search_query = (a.kind == Some(TaskKind::SearchManual))
-                .then(|| search_query(&[&a.description, &a.title]))
+                .then(|| explore_query(&a.id).or_else(|| search_query(&[&a.description, &a.title])))
                 .flatten();
         }
         for card in &mut self.punch_cards {
@@ -1525,6 +1525,39 @@ fn task_kind(url: Option<&str>, texts: &[&str]) -> Option<TaskKind> {
 /// Ce que demande de chercher une consigne « Recherchez sur Bing … » :
 /// « Recherchez sur Bing pour trouver des billets pour des concerts près de chez vous »
 /// → « billets pour des concerts près de chez vous ».
+/// Recherches courtes et naturelles pour les cartes « Explorer sur Bing », selon un mot de
+/// leur identifiant (`ENUS_mattress_exploreonbing_…`). La description de la carte donne
+/// sinon une recherche longue et peu naturelle (« matelas les mieux notés à des prix… »).
+const EXPLORE_QUERIES: &[(&str, &str)] = &[
+    ("mattress", "achat matelas"),
+    ("petsupplies", "achat jouet chien"),
+    ("flowerdelivery", "livraison de fleurs"),
+    ("restaurant", "restaurant livraison"),
+    ("translations", "traduction anglais français"),
+    ("creditreport", "score de crédit"),
+    ("weather", "météo"),
+    ("bankaccounts", "comparatif comptes bancaires"),
+    ("flights", "billet d'avion pas cher"),
+    ("hotels", "réservation hôtel"),
+    ("recipes", "recette facile"),
+    ("movies", "films au cinéma"),
+    ("jobs", "offres d'emploi"),
+    ("usedcars", "voiture d'occasion"),
+    ("realestate", "maison à vendre"),
+    ("insurance", "comparateur assurance"),
+];
+
+fn explore_query(id: &str) -> Option<String> {
+    let id = id.to_lowercase();
+    if !id.contains("exploreonbing") {
+        return None;
+    }
+    EXPLORE_QUERIES
+        .iter()
+        .find(|(key, _)| id.contains(key))
+        .map(|(_, query)| query.to_string())
+}
+
 fn search_query(texts: &[&str]) -> Option<String> {
     const PREFIXES: [&str; 6] = [
         "recherchez sur bing",
@@ -1859,6 +1892,15 @@ c:{{"UnlockCriteria":{{"newLevel2":"Niveau Argent requis","tomorrow":"Déverroui
 
     #[test]
     fn deduit_le_texte_a_chercher() {
+        assert_eq!(
+            explore_query("ENUS_mattress_exploreonbing_activation_Evergreen").as_deref(),
+            Some("achat matelas")
+        );
+        assert_eq!(
+            explore_query("ENUS_petsupplies_exploreonbing_activation_Evergreen").as_deref(),
+            Some("achat jouet chien")
+        );
+        assert_eq!(explore_query("ENUS_mattress_offer"), None);
         let q = |t: &str| search_query(&[t]);
         assert_eq!(
             q("Recherchez sur Bing les paroles de votre chanson préférée").as_deref(),
