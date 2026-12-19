@@ -164,7 +164,7 @@ function activityPage(activity) {
 
 function activityItem(activity) {
   const title = activity.url
-    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openTask(activityPage(activity), activity.complete || activity.locked ? null : activity.url, activity.searchQuery, activity.title); } }, activity.title)
+    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title); } }, activity.title)
     : activity.title;
   return h("li", { class: activity.complete ? "done" : "" },
     h("span", { class: `state${activity.complete ? " done" : ""}`, "aria-label": activity.complete ? "Terminé" : "À faire" }),
