@@ -1545,6 +1545,11 @@ const EXPLORE_QUERIES: &[(&str, &str)] = &[
     ("usedcars", "voiture d'occasion"),
     ("realestate", "maison à vendre"),
     ("insurance", "comparateur assurance"),
+    ("shopping", "achat cadeaux"),
+    ("cellphoneplans", "forfait mobile pas cher"),
+    ("cruises", "croisière pas chère"),
+    ("internetproviders", "comparatif box internet"),
+    ("personalloan", "simulation prêt personnel"),
 ];
 
 fn explore_query(id: &str) -> Option<String> {
