@@ -1539,7 +1539,7 @@ const EXPLORE_QUERIES: &[(&str, &str)] = &[
     ("bankaccounts", "comparatif comptes bancaires"),
     ("flights", "billet d'avion pas cher"),
     ("hotels", "réservation hôtel"),
-    ("recipes", "recette facile"),
+    ("recipe", "recette ratatouille maison"),
     ("movies", "films au cinéma"),
     ("jobs", "offres d'emploi"),
     ("usedcars", "voiture d'occasion"),
@@ -1550,6 +1550,9 @@ const EXPLORE_QUERIES: &[(&str, &str)] = &[
     ("cruises", "croisière pas chère"),
     ("internetproviders", "comparatif box internet"),
     ("personalloan", "simulation prêt personnel"),
+    ("dictionary", "définition sérendipité"),
+    ("financemarket", "cours du CAC 40"),
+    ("timezonedates", "heure à New York"),
 ];
 
 fn explore_query(id: &str) -> Option<String> {
@@ -1904,6 +1907,10 @@ c:{{"UnlockCriteria":{{"newLevel2":"Niveau Argent requis","tomorrow":"Déverroui
         assert_eq!(
             explore_query("ENUS_petsupplies_exploreonbing_activation_Evergreen").as_deref(),
             Some("achat jouet chien")
+        );
+        assert_eq!(
+            explore_query("ENUS_recipe_exploreonbing_activation_Evergreen").as_deref(),
+            Some("recette ratatouille maison")
         );
         assert_eq!(explore_query("ENUS_mattress_offer"), None);
         let q = |t: &str| search_query(&[t]);
