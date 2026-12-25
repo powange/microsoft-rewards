@@ -3275,7 +3275,7 @@ dependencies = [
 
 [[package]]
 name = "rewards-autoplay"
-version = "0.6.24"
+version = "0.6.25"
 dependencies = [
  "base64 0.23.1",
  "chrono",

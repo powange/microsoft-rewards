@@ -874,13 +874,22 @@ fn open_search_window<R: Runtime>(
     app: &AppHandle<R>,
     source: SearchSource,
 ) -> tauri::Result<tauri::WebviewWindow<R>> {
+    let mut previous = Vec::new();
     for (label, window) in app.webview_windows() {
         if label.starts_with(SEARCH_LABEL) {
             // La nouvelle fenêtre prend la place exacte de celle qu'elle remplace.
             keep_live_geometry(&window, GEOMETRY_SEARCH, None);
-            let _ = window.close();
+            previous.push(window);
         }
     }
+    // Les anciennes fenêtres sont fermées après coup, hors du gestionnaire en cours : fermer
+    // une fenêtre WebView2 pendant que WebView2 traite une demande de nouvelle fenêtre peut
+    // bloquer l'application.
+    tauri::async_runtime::spawn(async move {
+        for window in previous {
+            let _ = window.close();
+        }
+    });
     let label = format!(
         "{SEARCH_LABEL}-{}",
         SEARCH_COUNTER.fetch_add(1, Ordering::Relaxed)
