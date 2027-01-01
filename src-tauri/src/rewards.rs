@@ -1596,7 +1596,7 @@ const EXPLORE_QUERIES: &[(&str, &str)] = &[
     ("restaurant", "restaurant livraison"),
     ("translation", "traduction anglais français"),
     ("creditreport", "score de crédit"),
-    ("weather", "météo"),
+    ("weather", "météo Marseille"),
     ("bankaccount", "comparatif comptes bancaires"),
     ("flight", "billet d'avion pas cher"),
     ("hotel", "réservation hôtel"),
@@ -2004,6 +2004,10 @@ c:{{"UnlockCriteria":{{"newLevel2":"Niveau Argent requis","tomorrow":"Déverroui
                 Some("billet d'avion pas cher")
             );
         }
+        assert_eq!(
+            explore_query("ENUS_weather_exploreonbing_activation_Evergreen").as_deref(),
+            Some("météo Marseille")
+        );
         assert_eq!(explore_query("ENUS_mattress_offer"), None);
         let q = |t: &str| search_query(&[t]);
         assert_eq!(
