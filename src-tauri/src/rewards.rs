@@ -226,6 +226,16 @@ impl RewardsSummary {
             .sum()
     }
 
+    /// Maximum de points atteint pour les recherches sur PC (`false` sans compteur PC).
+    pub fn pc_searches_done(&self) -> bool {
+        let mut pc = self
+            .searches
+            .iter()
+            .filter(|c| !c.label.to_lowercase().contains("mobile"))
+            .peekable();
+        pc.peek().is_some() && pc.all(|c| c.max > 0 && c.progress >= c.max)
+    }
+
     /// Recherches Bing encore à faire dans les activités et les étapes de quêtes.
     pub fn searches_to_do(&self) -> usize {
         let activities = self
@@ -1906,6 +1916,25 @@ c:{{"UnlockCriteria":{{"newLevel2":"Niveau Argent requis","tomorrow":"Déverroui
             ),
             None
         );
+    }
+
+    #[test]
+    fn maximum_des_recherches_pc() {
+        let html = page(
+            r#"1:{"balance":10,"pointsCounters":{"pc":{"progress":57,"max":60},"mobile":{"progress":0,"max":40}}}"#,
+        );
+        let mut summary = parse(&html, None).unwrap();
+        assert!(!summary.pc_searches_done());
+        summary.searches[0].progress = 60;
+        summary.searches[1].progress = 0;
+        let pc_first = summary.searches[0].label.contains("PC");
+        if !pc_first {
+            summary.searches[0].progress = 0;
+            summary.searches[1].progress = 60;
+        }
+        assert!(summary.pc_searches_done());
+        summary.searches.retain(|c| !c.label.contains("PC"));
+        assert!(!summary.pc_searches_done());
     }
 
     #[test]

@@ -200,6 +200,38 @@ pub fn stop_guide<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Session guidée menée à son terme : les fenêtres Rewards et de recherche ne servent plus.
+pub fn finish_guide<R: Runtime>(app: &AppHandle<R>) {
+    stop_guide(app);
+    close_task_windows(app);
+}
+
+/// Ferme les fenêtres de recherche et la fenêtre Rewards.
+fn close_task_windows<R: Runtime>(app: &AppHandle<R>) {
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(SEARCH_LABEL) || label == SITE_LABEL {
+            let _ = window.close();
+        }
+    }
+}
+
+/// Maximum de points de recherche PC atteint : ferme les fenêtres des recherches libres.
+/// Pendant une session guidée, la fenêtre Rewards reste ouverte pour la suite. Renvoie
+/// `true` si des fenêtres ont été fermées.
+pub fn close_free_search<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if !MY_SEARCH_MODE.load(Ordering::SeqCst) {
+        return false;
+    }
+    let guided = GUIDE.lock().unwrap().is_some();
+    let mut closed = false;
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(SEARCH_LABEL) || (label == SITE_LABEL && !guided) {
+            closed |= window.close().is_ok();
+        }
+    }
+    closed
+}
+
 /// Adresse réservée : les boutons du bandeau y naviguent, l'application intercepte la
 /// navigation (la page Rewards n'a aucun accès aux commandes de l'application).
 const GUIDE_PATH: &str = "/__rewards-autoplay/";
@@ -229,7 +261,7 @@ const GUIDE_SCRIPT: &str = r##"(() => {
     return b;
   };
   const last = step.index + 1 >= step.total;
-  bar.append(text, button(last ? "Terminer ✓" : "Tâche suivante ▸", last ? "end" : "next", true));
+  bar.append(text, button(last ? "Terminer ✓" : "Tâche suivante ▸", last ? "finish" : "next", true));
   if (!last) bar.append(button("Arrêter", "end", false));
   document.body.append(bar);
 })();"##;
@@ -281,12 +313,15 @@ const FILL_SCRIPT: &str = r##"(() => {
 /// Tâche ouverte depuis une notification : les fenêtres se ferment d'elles-mêmes une fois la
 /// recherche Bing affichée.
 static AUTO_CLOSE: Mutex<bool> = Mutex::new(false);
+/// Numéro de la dernière tâche ouverte : une fermeture programmée pour une tâche ne doit pas
+/// fermer les fenêtres de la suivante.
+static TASK_NUMBER: AtomicUsize = AtomicUsize::new(0);
 
 /// Délai entre l'affichage des résultats de la recherche et la fermeture des fenêtres : le
 /// temps que Bing enregistre la recherche pour Microsoft Rewards.
 const AUTO_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Page de résultats Bing chargée pour une tâche ouverte depuis une notification : ferme la
+/// Page de résultats Bing chargée pour une tâche faite d'une seule recherche : ferme la
 /// fenêtre de recherche et la fenêtre Rewards quelques secondes plus tard.
 fn maybe_close_after_search<R: Runtime>(app: &AppHandle<R>, url: &Url) {
     let host = url.host_str().unwrap_or_default();
@@ -297,12 +332,11 @@ fn maybe_close_after_search<R: Runtime>(app: &AppHandle<R>, url: &Url) {
         return;
     }
     let app = app.clone();
+    let task = TASK_NUMBER.load(Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AUTO_CLOSE_DELAY).await;
-        for (label, window) in app.webview_windows() {
-            if label.starts_with(SEARCH_LABEL) || label == SITE_LABEL {
-                let _ = window.close();
-            }
+        if TASK_NUMBER.load(Ordering::SeqCst) == task {
+            close_task_windows(&app);
         }
     });
 }
@@ -1025,11 +1059,13 @@ pub fn open_site<R: Runtime>(
     guide: Option<GuideStep>,
     auto_close: bool,
 ) -> tauri::Result<()> {
-    *AUTO_CLOSE.lock().unwrap() = auto_close;
+    TASK_NUMBER.fetch_add(1, Ordering::SeqCst);
     // Le bandeau « Mes recherches » ne sert qu'aux recherches libres : Bing ouvert
     // directement, ou l'activité « Rechercher pour gagner ». Toute autre tâche le retire.
     let free_search = is_bing(&url) || click_title.as_deref().is_some_and(is_search_to_earn);
     MY_SEARCH_MODE.store(free_search, Ordering::SeqCst);
+    // Les recherches libres s'enchaînent : elles ne se ferment pas après la première.
+    *AUTO_CLOSE.lock().unwrap() = auto_close && !free_search;
     // Une tâche ouverte hors session guidée met fin à la session.
     *GUIDE.lock().unwrap() = guide;
     *PENDING_CLICK.lock().unwrap() = click.map(|url| (url, click_title));
@@ -1065,6 +1101,14 @@ pub fn open_site<R: Runtime>(
                 match action {
                     "next" => {
                         let _ = handle.emit("guided-next", ());
+                    }
+                    "finish" => {
+                        // Hors du gestionnaire : y fermer la fenêtre bloquerait WebView2.
+                        let handle = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            finish_guide(&handle);
+                            let _ = handle.emit("guided-end", ());
+                        });
                     }
                     _ => {
                         stop_guide(&handle);

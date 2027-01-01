@@ -199,8 +199,18 @@ async fn refresh_now<R: Runtime>(app: &AppHandle<R>) -> Result<RewardsSummary, F
     let state = app.state::<AppState>();
     match &result {
         Ok(summary) => {
-            *state.summary.lock().unwrap() = Some(summary.clone());
+            let previous = state.summary.lock().unwrap().replace(summary.clone());
             auth::update_search_bars(app);
+            if previous.is_some_and(|p| !p.pc_searches_done())
+                && summary.pc_searches_done()
+                && auth::close_free_search(app)
+            {
+                notify(
+                    app,
+                    "Recherches PC terminées",
+                    "Le maximum de points du jour est atteint : la fenêtre de recherche a été fermée.",
+                );
+            }
             tray::set_status(
                 app,
                 summary.available_points,
@@ -466,8 +476,12 @@ fn hide_mini(app: AppHandle) {
 }
 
 #[tauri::command]
-fn stop_guided(app: AppHandle) {
-    auth::stop_guide(&app);
+fn stop_guided(app: AppHandle, finished: Option<bool>) {
+    if finished.unwrap_or(false) {
+        auth::finish_guide(&app);
+    } else {
+        auth::stop_guide(&app);
+    }
 }
 
 /// Enregistre une sauvegarde à l'endroit choisi. `Ok(None)` : l'utilisateur a annulé.
@@ -817,6 +831,7 @@ async fn open_rewards_site(
     click_title: Option<String>,
     query: Option<String>,
     guide: Option<auth::GuideStep>,
+    auto_close: Option<bool>,
 ) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
     if parsed.scheme() != "https" {
@@ -826,8 +841,16 @@ async fn open_rewards_site(
     if guide.as_ref().is_some_and(|g| g.index > 0) {
         auth::close_site_for_next_task(&app).await;
     }
-    auth::open_site(&app, parsed, click, click_title, query, guide, false)
-        .map_err(|e| e.to_string())
+    auth::open_site(
+        &app,
+        parsed,
+        click,
+        click_title,
+        query,
+        guide,
+        auto_close.unwrap_or(false),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Ouvre un lien dans le navigateur. Les liens viennent des pages Microsoft Rewards

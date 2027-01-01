@@ -91,10 +91,16 @@ let taskRefreshTimer;
  * Avec `click` (le lien de la tâche), l'application clique elle-même sur la tâche une fois la
  * page chargée : la recherche Bing, le quiz… s'ouvrent alors directement, et sont comptés.
  */
-function openTask(url, click = null, query = null, title = null, guide = null) {
+/**
+ * Tâche faite dès que sa recherche est affichée : ses fenêtres se ferment alors seules. Un
+ * quiz, ou une tâche qui demande plusieurs recherches, reste ouvert.
+ */
+const closesAfterSearch = (task) => task.kind === "search" || Boolean(task.kind === "searchManual" && (task.searchQuery ?? task.query));
+
+function openTask(url, click = null, query = null, title = null, guide = null, autoClose = false) {
   // Une tâche ouverte à la main met fin à la session guidée (côté application aussi).
   if (!guide && guided.index >= 0) endGuided({ quiet: true });
-  invoke("open_rewards_site", { url, click, clickTitle: title, query, guide }).catch((err) => toast(String(err)));
+  invoke("open_rewards_site", { url, click, clickTitle: title, query, guide, autoClose: Boolean(autoClose && click && !guide) }).catch((err) => toast(String(err)));
 }
 
 // Chaque page chargée dans la fenêtre Rewards (un clic sur une activité, une étape…)
@@ -172,7 +178,7 @@ function activityPage(activity) {
 
 function activityItem(activity) {
   const title = activity.url
-    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); if (isSearchPromo(activity)) return openTask(BING_URL); openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title); } }, activity.title)
+    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); if (isSearchPromo(activity)) return openTask(BING_URL); openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title, null, closesAfterSearch(activity)); } }, activity.title)
     : activity.title;
   return h("li", { class: activity.complete ? "done" : "" },
     h("span", { class: `state${activity.complete ? " done" : ""}`, "aria-label": activity.complete ? "Terminé" : "À faire" }),
@@ -356,7 +362,7 @@ function renderSearchesToDo(summary) {
     h("span", { class: "state", "aria-label": "À faire" }),
     withThumb(t.imageUrl,
       h("div", { class: "title" },
-        t.url ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openTask(t.url, t.click, t.query, t.title); } }, t.title) : t.title,
+        t.url ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openTask(t.url, t.click, t.query, t.title, null, closesAfterSearch(t)); } }, t.title) : t.title,
         " ", kindTag(t.kind)),
       t.context ? h("div", { class: "desc" }, t.context) : null),
     h("span", { class: "pts" }, t.points ? `${t.points} pts` : "")));
@@ -443,16 +449,17 @@ function nextGuided() {
   if (guided.index < 0) return;
   do guided.index++;
   while (guided.index < guided.tasks.length && guidedTaskDone(guided.tasks[guided.index]));
-  if (guided.index >= guided.tasks.length) endGuided();
+  if (guided.index >= guided.tasks.length) endGuided({ finished: true });
   else openGuided();
 }
 
-function endGuided({ quiet = false } = {}) {
+/** `finished` : toutes les tâches sont passées, les fenêtres ouvertes se ferment aussi. */
+function endGuided({ quiet = false, finished = false } = {}) {
   if (guided.index < 0) return;
   guided.index = -1;
   $("guided-banner").hidden = true;
   if (!quiet) {
-    invoke("stop_guided").catch(() => {});
+    invoke("stop_guided", { finished }).catch(() => {});
     toast("Session guidée terminée.");
   }
 }
@@ -1060,7 +1067,7 @@ function stepItem(step, card) {
     ? lockIcon()
     : h("span", { class: `state${step.complete ? " done" : ""}`, "aria-label": step.complete ? "Terminée" : "À faire" });
   const button = step.url && step.linkText && !step.complete
-    ? h("button", { class: "btn small", type: "button", disabled: step.locked, onclick: () => openTask(card?.url ?? step.url, card?.url ? step.url : null, step.searchQuery, step.title) }, `${step.linkText} ↗`)
+    ? h("button", { class: "btn small", type: "button", disabled: step.locked, onclick: () => openTask(card?.url ?? step.url, card?.url ? step.url : null, step.searchQuery, step.title, null, closesAfterSearch(step)) }, `${step.linkText} ↗`)
     : null;
   return h("li", { class: step.complete ? "done" : step.locked ? "locked" : "" },
     icon,
