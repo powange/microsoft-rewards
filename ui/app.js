@@ -1554,6 +1554,41 @@ listen("settings-updated", (event) => {
   renderSubscriptionStatus();
 });
 
+// ---------- Accès à distance ----------
+
+function renderRemote({ server, connected, error }) {
+  $("remote-form").hidden = Boolean(server);
+  $("remote-linked").hidden = !server;
+  if (!server) return;
+  $("remote-status").textContent = `${server.url}, compte « ${server.user} » : ${connected ? "connecté ✓" : error ? `${error}. Nouvel essai automatique.` : "connexion…"}`;
+}
+
+$("remote-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("remote-pair").disabled = true;
+  try {
+    renderRemote(await invoke("remote_pair", { url: $("remote-url").value, code: $("remote-code").value }));
+    $("remote-code").value = "";
+    toast("PC associé : vos points sont visibles sur votre serveur.");
+  } catch (err) {
+    toast(`Association impossible : ${err}`);
+  } finally {
+    $("remote-pair").disabled = false;
+  }
+});
+
+$("remote-unpair").addEventListener("click", async () => {
+  $("remote-unpair").disabled = true;
+  try {
+    renderRemote(await invoke("remote_unpair"));
+  } finally {
+    $("remote-unpair").disabled = false;
+  }
+});
+
+listen("remote-updated", (event) => renderRemote(event.payload));
+invoke("remote_status").then(renderRemote);
+
 // ---------- Sauvegarde (N10) ----------
 
 $("export-backup").addEventListener("click", async () => {

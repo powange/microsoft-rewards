@@ -302,6 +302,8 @@ struct Persisted {
     subscription_attempt: Option<NaiveDate>,
     /// Refus du service des quêtes Xbox : moment et raison.
     xbox_refused: Option<(chrono::DateTime<chrono::Utc>, String)>,
+    /// Serveur de l'accès à distance.
+    remote_server: Option<crate::remote::RemoteServer>,
     /// Avancement dans « Mes recherches ».
     my_search: MySearchState,
     /// Dernière position et taille des fenêtres Rewards et de recherche Bing, par type.
@@ -444,6 +446,8 @@ impl Store {
         // Une ancienne sauvegarde peut contenir l'ancien suivi Xbox.
         migrate_xbox_sessions(&mut imported);
         let mut data = self.data.lock().unwrap();
+        // L'accès à distance est propre à ce PC (son jeton n'est pas dans la sauvegarde).
+        imported.remote_server = data.remote_server.take();
         *data = imported;
         self.save(&data);
         Ok(())
@@ -695,6 +699,16 @@ impl Store {
     pub fn set_subscription_detector(&self, version: u32) {
         let mut data = self.data.lock().unwrap();
         data.subscription_detector = version;
+        self.save(&data);
+    }
+
+    pub fn remote_server(&self) -> Option<crate::remote::RemoteServer> {
+        self.data.lock().unwrap().remote_server.clone()
+    }
+
+    pub fn set_remote_server(&self, server: Option<crate::remote::RemoteServer>) {
+        let mut data = self.data.lock().unwrap();
+        data.remote_server = server;
         self.save(&data);
     }
 

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1411" media="(prefers-color-scheme: dark)">
+  <title>Rewards Autoplay</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.png">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main id="gate" class="gate" hidden>
+    <form id="gate-form" class="panel" autocomplete="on">
+      <img src="/icon.png" alt="" width="56" height="56">
+      <h1 id="gate-title"></h1>
+      <p id="gate-text" class="muted"></p>
+      <label id="gate-code-row">Code d'installation <input id="gate-code" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <label id="gate-name-row">Nom <input id="gate-name" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+      <label>Mot de passe <input id="gate-password" type="password"></label>
+      <p id="gate-error" class="error" role="alert" hidden></p>
+      <button class="btn primary" type="submit" id="gate-submit"></button>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div>
+        <div class="points"><b id="points">—</b> <span class="muted">points</span></div>
+        <div id="level" class="muted small"></div>
+      </div>
+      <button id="refresh" class="btn" type="button">↻ Actualiser</button>
+    </header>
+    <p id="pc-status" class="status" role="status"></p>
+    <p id="notice" class="notice" hidden></p>
+
+    <main>
+      <section id="view-today">
+        <p id="today-empty" class="panel muted" hidden></p>
+        <div id="today-body">
+          <article class="panel"><h2>Points de recherche</h2><div id="searches"></div></article>
+          <article class="panel" id="goal-panel"><h2>Objectif</h2><div id="goal"></div></article>
+          <article class="panel"><h2>Activités du jour</h2><ul id="daily" class="list"></ul></article>
+          <article class="panel" id="streaks-panel"><h2>Séries</h2><div id="streaks"></div></article>
+          <article class="panel" id="explore-panel"><h2>Explorer sur Bing</h2><ul id="explore" class="list"></ul></article>
+          <article class="panel"><h2>Continuer à gagner</h2><ul id="more" class="list"></ul></article>
+        </div>
+      </section>
+      <section id="view-quests" hidden>
+        <article class="panel" id="xbox-panel"><h2>Xbox aujourd'hui</h2><ul id="xbox" class="list"></ul><p id="xbox-week" class="muted small"></p></article>
+        <article class="panel"><h2>Quêtes Rewards</h2><div id="quests"></div></article>
+      </section>
+      <section id="view-history" hidden>
+        <article class="panel"><h2>Points gagnés</h2><div id="tiles" class="tiles"></div><div id="chart"></div></article>
+      </section>
+      <section id="view-account" hidden>
+        <article class="panel">
+          <h2>Mon PC</h2>
+          <div id="device"></div>
+          <div id="pairing" hidden>
+            <p>Dans Rewards Autoplay sur votre PC : <b>Paramètres › Accès à distance</b>, entrez :</p>
+            <dl><dt>Adresse</dt><dd id="pairing-url"></dd><dt>Code</dt><dd id="pairing-code" class="code"></dd></dl>
+            <p class="muted small">Le code est valable 10 minutes et ne sert qu'une fois.</p>
+          </div>
+          <div class="btnrow"><button class="btn primary" id="pair" type="button"></button><button class="btn danger" id="unpair" type="button">Dissocier</button></div>
+        </article>
+        <article class="panel" id="users-panel" hidden>
+          <h2>Utilisateurs</h2>
+          <ul id="users" class="list"></ul>
+          <button class="btn" id="invite" type="button">Inviter quelqu'un</button>
+          <div id="link-box" hidden>
+            <p id="link-text" class="small"></p>
+            <input id="link" readonly aria-label="Lien à envoyer">
+            <button class="btn" id="copy" type="button">Copier le lien</button>
+          </div>
+        </article>
+        <article class="panel">
+          <h2>Mon compte</h2>
+          <p>Connecté : <b id="who"></b></p>
+          <details><summary>Changer le mot de passe</summary>
+            <form id="password-form">
+              <label>Mot de passe actuel <input id="password-current" type="password" autocomplete="current-password" required></label>
+              <label>Nouveau mot de passe <input id="password-new" type="password" autocomplete="new-password" minlength="10" required></label>
+              <button class="btn" type="submit">Changer</button>
+            </form>
+          </details>
+          <button class="btn" id="logout" type="button">Se déconnecter</button>
+        </article>
+      </section>
+    </main>
+    <nav class="tabs" aria-label="Sections">
+      <button type="button" data-view="today" aria-current="page">Aujourd'hui</button>
+      <button type="button" data-view="quests">Quêtes</button>
+      <button type="button" data-view="history">Historique</button>
+      <button type="button" data-view="account">Compte</button>
+    </nav>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

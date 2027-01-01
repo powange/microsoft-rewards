@@ -6,6 +6,7 @@ mod gamepass;
 mod installed_games;
 mod mini;
 mod reminders;
+mod remote;
 mod rewards;
 mod store;
 mod streaks;
@@ -233,6 +234,7 @@ async fn refresh_now<R: Runtime>(app: &AppHandle<R>) -> Result<RewardsSummary, F
         }
         Err(err) => log::warn!("Lecture Rewards impossible : {err}"),
     }
+    remote::note_read(&result);
     result
 }
 
@@ -482,6 +484,25 @@ fn stop_guided(app: AppHandle, finished: Option<bool>) {
     } else {
         auth::stop_guide(&app);
     }
+}
+
+#[tauri::command]
+fn remote_status(app: AppHandle) -> remote::RemoteStatus {
+    remote::status(&app)
+}
+
+#[tauri::command]
+async fn remote_pair(
+    app: AppHandle,
+    url: String,
+    code: String,
+) -> Result<remote::RemoteStatus, String> {
+    remote::pair(&app, &url, &code).await
+}
+
+#[tauri::command]
+async fn remote_unpair(app: AppHandle) -> Result<remote::RemoteStatus, String> {
+    Ok(remote::unpair(&app).await)
 }
 
 /// Enregistre une sauvegarde à l'endroit choisi. `Ok(None)` : l'utilisateur a annulé.
@@ -969,6 +990,7 @@ pub fn run() {
                 show_main(app.handle());
             }
             reminders::spawn(app.handle().clone());
+            remote::spawn(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1014,6 +1036,9 @@ pub fn run() {
             open_main,
             start_guided,
             stop_guided,
+            remote_status,
+            remote_pair,
+            remote_unpair,
             export_backup,
             import_backup,
             import_my_searches,

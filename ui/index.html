@@ -310,6 +310,23 @@
         </article>
 
         <article class="panel">
+          <h2>Accès à distance</h2>
+          <p class="muted small">Suivez vos points, tâches et quêtes depuis votre téléphone, grâce à votre propre serveur. Sur le site de ce serveur, onglet Compte, choisissez « Associer mon PC » pour obtenir un code. Votre connexion Microsoft reste sur ce PC : seules les informations affichées sont envoyées.</p>
+          <form class="form" id="remote-form">
+            <label for="remote-url">Adresse du serveur</label>
+            <input id="remote-url" type="text" placeholder="https://rewards.exemple.fr" autocomplete="off" spellcheck="false" required>
+            <label for="remote-code">Code</label>
+            <input id="remote-code" type="text" placeholder="ABCDE-FGHJK" autocomplete="off" spellcheck="false" required>
+            <span></span>
+            <div><button class="btn" type="submit" id="remote-pair">Associer ce PC</button></div>
+          </form>
+          <div class="btnrow" id="remote-linked" hidden>
+            <span id="remote-status" role="status"></span>
+            <button class="btn" id="remote-unpair" type="button">Dissocier</button>
+          </div>
+        </article>
+
+        <article class="panel">
           <h2>Compte et diagnostic</h2>
           <div class="btnrow">
             <button class="btn" id="logout-btn">Se déconnecter</button>

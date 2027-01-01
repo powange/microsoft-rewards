@@ -1,0 +1,30 @@
+# Stack Portainer : aucun port n'est exposé, Nginx Proxy Manager joint le conteneur par son
+# nom (rewards-autoplay, port 8080) sur le réseau qu'ils partagent.
+#
+# Variable à définir dans Portainer : NPM_NETWORK, le nom du réseau de Nginx Proxy Manager
+# (Portainer > Networks).
+services:
+  rewards-autoplay:
+    image: ghcr.io/powange/rewards-autoplay-server:latest
+    container_name: rewards-autoplay
+    restart: unless-stopped
+    volumes:
+      - data:/data
+    networks:
+      - proxy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+
+volumes:
+  data:
+
+networks:
+  proxy:
+    external: true
+    name: ${NPM_NETWORK:?nom du réseau de Nginx Proxy Manager}
