@@ -1,6 +1,7 @@
 //! Mise à jour depuis les GitHub Releases, vérifiée par la signature de l'updater Tauri.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
@@ -35,7 +36,8 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateInfo>,
 const MANIFEST_URL: &str =
     "https://github.com/powange/microsoft-rewards/releases/latest/download/latest.json";
 
-/// ETag de la dernière lecture du manifeste.
+/// ETag du manifeste, retenu seulement quand il annonce la version installée : sinon, après
+/// une vérification ratée, la nouvelle version passerait pour « déjà vue » et serait manquée.
 static MANIFEST_ETAG: Mutex<Option<String>> = Mutex::new(None);
 
 /// Lecture légère avant la vérification complète, qui peut tourner chaque minute : requête
@@ -66,36 +68,48 @@ async fn manifest_announces_new_version<R: Runtime>(app: &AppHandle<R>) -> bool 
         .await
         .ok()
         .and_then(|json| json.get("version")?.as_str().map(str::to_string));
-    *MANIFEST_ETAG.lock().unwrap() = etag;
-    version.is_none_or(|v| v != app.package_info().version.to_string())
+    let up_to_date = version.is_some_and(|v| v == app.package_info().version.to_string());
+    *MANIFEST_ETAG.lock().unwrap() = etag.filter(|_| up_to_date);
+    !up_to_date
 }
+
+/// Version dont l'installation automatique a échoué : pas de nouvel essai chaque minute.
+static FAILED_INSTALL: Mutex<Option<String>> = Mutex::new(None);
+/// Installer redémarre l'application : on attend que les fenêtres de tâches soient fermées,
+/// au plus ce délai (une fenêtre oubliée ne doit pas bloquer les mises à jour).
+const INSTALL_MAX_WAIT: Duration = Duration::from_secs(30 * 60);
+static WAITING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Vérification périodique.
 ///
 /// Avec `auto_install`, une mise à jour trouvée est installée tout de suite, puis
 /// l'application redémarre. Sinon, l'utilisateur est prévenu une seule fois par version.
-pub async fn background_check<R: Runtime>(app: &AppHandle<R>, auto_install: bool) {
+/// Renvoie `false` si l'installation est remise parce qu'une tâche est en cours.
+pub async fn background_check<R: Runtime>(app: &AppHandle<R>, auto_install: bool) -> bool {
     if !manifest_announces_new_version(app).await {
-        return;
+        return true;
     }
     let info = match check(app).await {
         Ok(Some(info)) => info,
-        Ok(None) => return,
+        Ok(None) => return true,
         Err(err) => {
             log::warn!("Vérification des mises à jour impossible : {err}");
-            return;
+            return true;
         }
     };
-    // Une version déjà signalée a échoué à s'installer seule : pas de nouvel essai chaque
-    // minute, la bannière permet de l'installer à la main.
-    let already_tried = app
-        .state::<crate::AppState>()
-        .notified_update
-        .lock()
-        .unwrap()
-        .as_deref()
-        == Some(info.version.as_str());
+    // Après un échec, la bannière permet de l'installer à la main.
+    let already_tried = FAILED_INSTALL.lock().unwrap().as_deref() == Some(info.version.as_str());
     if auto_install && !already_tried {
+        if crate::auth::task_window_open(app) {
+            let since = *WAITING_SINCE
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Instant::now);
+            if since.elapsed() < INSTALL_MAX_WAIT {
+                return false;
+            }
+        }
+        *WAITING_SINCE.lock().unwrap() = None;
         log::info!("Installation automatique de la version {}", info.version);
         crate::notify(
             app,
@@ -112,10 +126,11 @@ pub async fn background_check<R: Runtime>(app: &AppHandle<R>, auto_install: bool
             .unwrap_or(false);
         crate::set_restart_minimized(app, hidden);
         match install(app).await {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(err) => {
                 crate::set_restart_minimized(app, false);
                 log::warn!("Installation automatique impossible : {err}");
+                *FAILED_INSTALL.lock().unwrap() = Some(info.version.clone());
             }
         }
     }
@@ -133,6 +148,7 @@ pub async fn background_check<R: Runtime>(app: &AppHandle<R>, auto_install: bool
         );
         *notified = Some(info.version);
     }
+    true
 }
 
 /// Télécharge, installe puis redémarre l'application.

@@ -56,6 +56,19 @@ pub struct FreeGames {
 }
 
 static CACHE: Mutex<Option<(Instant, FreeGames)>> = Mutex::new(None);
+/// Une seule lecture du catalogue à la fois (une cinquantaine de requêtes).
+static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Un échec passager vaut un second essai : un seul lot manqué perdrait tout le catalogue.
+async fn get_json_retry(client: &reqwest::Client, url: &str) -> Result<Value, String> {
+    match get_json(client, url).await {
+        Err(_) => {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            get_json(client, url).await
+        }
+        ok => ok,
+    }
+}
 
 async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value, String> {
     let response = client
@@ -75,6 +88,7 @@ async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value, String> 
 
 /// Liste des jeux gratuits, reprise du cache de moins d'un jour sauf si `force`.
 pub async fn list(client: &reqwest::Client, force: bool) -> Result<FreeGames, String> {
+    let _single = READING.lock().await;
     if !force {
         if let Some((at, games)) = CACHE.lock().unwrap().as_ref() {
             if at.elapsed() < MAX_AGE {
@@ -91,7 +105,7 @@ async fn fetch(client: &reqwest::Client) -> Result<FreeGames, String> {
     // Identifiant → plateformes où le jeu est dans le Game Pass.
     let mut platforms: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (platform, list) in LISTS {
-        let json = get_json(client, &format!("{SIGL_URL}{list}")).await?;
+        let json = get_json_retry(client, &format!("{SIGL_URL}{list}")).await?;
         for item in json.as_array().into_iter().flatten().skip(1) {
             if let Some(id) = item.get("id").and_then(Value::as_str) {
                 platforms
@@ -109,7 +123,7 @@ async fn fetch(client: &reqwest::Client) -> Result<FreeGames, String> {
         .map(|chunk| {
             let client = client.clone();
             let url = format!("{PRODUCTS_URL}{}", chunk.join(","));
-            tauri::async_runtime::spawn(async move { get_json(&client, &url).await })
+            tauri::async_runtime::spawn(async move { get_json_retry(&client, &url).await })
         })
         .collect();
     let mut games = Vec::new();

@@ -72,13 +72,31 @@ pub struct XboxState {
     /// (state, code_verifier) de la connexion en cours.
     pending_login: Mutex<Option<(String, String)>>,
     cache: Mutex<Option<(Instant, XboxRewards)>>,
-    /// Refus du service des quêtes (403) : il n'est plus interrogé avant cette date, pour ne
-    /// pas l'appeler toutes les 30 minutes en vain.
-    refused: Mutex<Option<(Instant, String)>>,
+    /// Un seul renouvellement de jeton, une seule lecture des quêtes et de l'historique à la
+    /// fois : l'interface et la boucle de fond les demandent souvent au même moment.
+    token_lock: tauri::async_runtime::Mutex<()>,
+    refresh_lock: tauri::async_runtime::Mutex<()>,
+    sync_lock: tauri::async_runtime::Mutex<()>,
 }
 
-/// Délai avant de réessayer un service des quêtes qui a refusé l'accès.
-const REFUSED_PAUSE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Délai avant de réessayer un service des quêtes qui a refusé l'accès (le refus est
+/// enregistré : il vaut aussi après un redémarrage).
+const REFUSED_PAUSE_HOURS: i64 = 24;
+/// Une lecture des quêtes qui vient de se terminer est reprise telle quelle.
+const REFRESH_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+/// L'historique des jeux n'est pas relu plus souvent, sauf demande de l'utilisateur.
+const SYNC_MAX_AGE_MINUTES: i64 = 5;
+
+/// Le refus enregistré vaut-il encore ? Une date à venir (horloge reculée) ne compte pas.
+fn refusal_active(at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    let age = now - at;
+    age >= chrono::Duration::zero() && age < chrono::Duration::hours(REFUSED_PAUSE_HOURS)
+}
+
+/// Oublie le refus : le service des quêtes sera réinterrogé à la prochaine lecture.
+pub fn forget_refusal<R: Runtime>(app: &AppHandle<R>) {
+    app.state::<AppState>().store.set_xbox_refused(None);
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,7 +204,7 @@ pub fn open_login<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let challenge = pkce_challenge(&verifier);
     *app.state::<AppState>().xbox.pending_login.lock().unwrap() = Some((state.clone(), verifier));
     // Nouvelle connexion : le service des quêtes est réinterrogé tout de suite.
-    *app.state::<AppState>().xbox.refused.lock().unwrap() = None;
+    forget_refusal(app);
 
     let mut url = Url::parse(AUTHORIZE_URL).unwrap();
     url.query_pairs_mut()
@@ -222,7 +240,7 @@ pub fn open_login<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                         if let Err(err) = refresh(&app).await {
                             let _ = app.emit("xbox-error", err.to_string());
                         }
-                        sync_played_days(&app).await;
+                        sync_played_days(&app, true).await;
                     }
                     Err(err) => {
                         log::warn!("Connexion Xbox Live impossible : {err}");
@@ -285,7 +303,11 @@ pub fn logout<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<AppState>();
     *state.xbox.token.lock().unwrap() = None;
     *state.xbox.cache.lock().unwrap() = None;
-    *state.xbox.refused.lock().unwrap() = None;
+    forget_refusal(app);
+    forget_refresh_token();
+}
+
+fn forget_refresh_token() {
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
         let _ = entry.delete_credential();
     }
@@ -444,6 +466,7 @@ async fn post_json(client: &reqwest::Client, url: &str, body: Value) -> Result<V
 /// Jeton XSTS valide, renouvelé avec le jeton de rafraîchissement si besoin.
 async fn valid_token<R: Runtime>(app: &AppHandle<R>) -> Result<XboxToken, XboxError> {
     let state = app.state::<AppState>();
+    let _single = state.xbox.token_lock.lock().await;
     if let Some(token) = state.xbox.token.lock().unwrap().as_ref() {
         if token.expires_at > Utc::now() + chrono::Duration::minutes(5) {
             return Ok(token.clone());
@@ -458,7 +481,14 @@ async fn valid_token<R: Runtime>(app: &AppHandle<R>) -> Result<XboxToken, XboxEr
             ("refresh_token", &refresh_token),
         ],
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        // Jeton expiré ou révoqué : il ne servira plus, le compte n'est plus connecté.
+        if matches!(err, XboxError::NotConnected) {
+            log::info!("Connexion Xbox Live expirée : à refaire dans l'application");
+            forget_refresh_token();
+        }
+    })?;
     save_refresh_token(&tokens.refresh_token)?;
     let token = xbox_live_token(&client, &tokens.access_token).await?;
     *state.xbox.token.lock().unwrap() = Some(token.clone());
@@ -546,10 +576,19 @@ fn parse_title_history(json: &Value) -> Vec<PlayedTitle> {
 }
 
 /// Coche dans le suivi manuel les jours où un jeu PC a été lancé cette semaine ou ce mois-ci,
-/// d'après l'historique des jeux. Renvoie `true` si le suivi a changé.
-pub async fn sync_played_days<R: Runtime>(app: &AppHandle<R>) -> bool {
+/// d'après l'historique des jeux (lu il y a moins de cinq minutes : rien à refaire, sauf
+/// avec `force`).
+pub async fn sync_played_days<R: Runtime>(app: &AppHandle<R>, force: bool) {
+    let state = app.state::<AppState>();
+    let _single = state.xbox.sync_lock.lock().await;
     if !status(app).connected || !app.state::<AppState>().store.settings().auto_xbox_days {
-        return false;
+        return;
+    }
+    let fresh = PLAYED_SYNC.lock().unwrap().as_ref().is_some_and(|(at, _)| {
+        (Local::now() - *at).abs() < chrono::Duration::minutes(SYNC_MAX_AGE_MINUTES)
+    });
+    if fresh && !force {
+        return;
     }
     let result = title_history(app).await;
     let mut changed = false;
@@ -603,7 +642,6 @@ pub async fn sync_played_days<R: Runtime>(app: &AppHandle<R>) -> bool {
             app.state::<AppState>().store.xbox_progress(),
         );
     }
-    changed
 }
 
 // ---------- Quêtes ----------
@@ -611,18 +649,25 @@ pub async fn sync_played_days<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Relit les quêtes Xbox, met le cache à jour et prévient l'interface.
 pub async fn refresh<R: Runtime>(app: &AppHandle<R>) -> Result<XboxRewards, XboxError> {
     let state = app.state::<AppState>();
-    if let Some((at, reason)) = state.xbox.refused.lock().unwrap().as_ref() {
-        if at.elapsed() < REFUSED_PAUSE {
-            return Err(XboxError::Refused(reason.clone()));
+    let _single = state.xbox.refresh_lock.lock().await;
+    if let Some((at, reason)) = state.store.xbox_refused() {
+        if refusal_active(at, Utc::now()) {
+            return Err(XboxError::Refused(reason));
         }
+    }
+    if let Some(rewards) = cached(app, REFRESH_REUSE) {
+        return Ok(rewards);
     }
     let result = fetch(app).await;
     match &result {
         Err(XboxError::Refused(reason)) => {
-            *state.xbox.refused.lock().unwrap() = Some((Instant::now(), reason.clone()));
+            state
+                .store
+                .set_xbox_refused(Some((Utc::now(), reason.clone())));
             log::warn!("Service des quêtes Xbox refusé, nouvel essai dans 24 h : {reason}");
         }
         Ok(rewards) => {
+            forget_refusal(app);
             *state.xbox.cache.lock().unwrap() = Some((Instant::now(), rewards.clone()));
             let _ = app.emit("xbox-rewards-updated", rewards);
         }
@@ -973,5 +1018,13 @@ mod tests {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         assert_ne!(a, random_string(32));
+    }
+
+    #[test]
+    fn refus_valable_un_jour() {
+        let now = Utc::now();
+        assert!(refusal_active(now - chrono::Duration::hours(23), now));
+        assert!(!refusal_active(now - chrono::Duration::hours(25), now));
+        assert!(!refusal_active(now + chrono::Duration::hours(1), now));
     }
 }

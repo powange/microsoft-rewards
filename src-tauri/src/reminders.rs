@@ -15,13 +15,17 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
         let logged_in = crate::refresh(&app).await.is_ok();
         refresh_xbox(&app).await;
         // Formule Game Pass relue une fois par semaine, discrètement.
+        // À part : elle peut durer une minute et ne doit pas retarder rappels et mises à jour.
         if logged_in {
-            let before = app.state::<AppState>().store.settings().subscription;
-            crate::gamepass::detect_weekly(&app).await;
-            let settings = app.state::<AppState>().store.settings();
-            if settings.subscription != before {
-                let _ = tauri::Emitter::emit(&app, "settings-updated", &settings);
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let before = app.state::<AppState>().store.settings().subscription;
+                crate::gamepass::detect_weekly(&app).await;
+                let settings = app.state::<AppState>().store.settings();
+                if settings.subscription != before {
+                    let _ = tauri::Emitter::emit(&app, "settings-updated", &settings);
+                }
+            });
         }
         let mut last_update_check: Option<Instant> = None;
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
@@ -31,8 +35,10 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
             if settings.auto_check_updates
                 && last_update_check.is_none_or(|t| t.elapsed() >= settings.update_check_interval())
             {
-                last_update_check = Some(Instant::now());
-                crate::updater::background_check(&app, settings.auto_install_updates).await;
+                let done =
+                    crate::updater::background_check(&app, settings.auto_install_updates).await;
+                // Installation remise à plus tard : nouvel essai à la minute suivante.
+                last_update_check = done.then(Instant::now);
             }
             if let Some(interval) = settings.refresh_interval() {
                 let last = *app.state::<AppState>().last_refresh.lock().unwrap();
@@ -54,7 +60,7 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
 async fn refresh_xbox<R: Runtime>(app: &AppHandle<R>) {
     if crate::xbox::status(app).connected {
         let _ = crate::xbox::refresh(app).await;
-        crate::xbox::sync_played_days(app).await;
+        crate::xbox::sync_played_days(app, false).await;
     }
 }
 

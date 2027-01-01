@@ -590,11 +590,13 @@ async fn free_game_pass_games(
 async fn installed_games(app: AppHandle) -> Result<Vec<installed_games::InstalledGame>, String> {
     let client = app.state::<AppState>().http.clone();
     // Sans le catalogue (hors ligne), seuls les jeux qui portent la configuration Xbox sont listés.
-    let catalog = free_games::list(&client, false)
-        .await
-        .map(|c| c.families)
-        .unwrap_or_default();
-    installed_games::list(catalog).await
+    installed_games::list(async move {
+        free_games::list(&client, false)
+            .await
+            .map(|c| c.families)
+            .unwrap_or_default()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -734,15 +736,23 @@ fn xbox_logout(app: AppHandle) {
 }
 
 /// Quêtes Xbox ; les données de moins de 5 minutes sont reprises du cache sauf si `force`.
+/// `retry` : l'utilisateur redemande un service qui a refusé l'accès, sans attendre 24 h.
 #[tauri::command]
-async fn xbox_rewards(app: AppHandle, force: bool) -> Result<xbox::XboxRewards, String> {
+async fn xbox_rewards(
+    app: AppHandle,
+    force: bool,
+    retry: Option<bool>,
+) -> Result<xbox::XboxRewards, String> {
+    if retry.unwrap_or(false) {
+        xbox::forget_refusal(&app);
+    }
     if !force {
         if let Some(rewards) = xbox::cached(&app, Duration::from_secs(300)) {
             return Ok(rewards);
         }
     }
     // Les jours joués sont relus en même temps que les quêtes.
-    xbox::sync_played_days(&app).await;
+    xbox::sync_played_days(&app, force).await;
     xbox::refresh(&app).await.map_err(|e| e.to_string())
 }
 

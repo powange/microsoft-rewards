@@ -317,7 +317,7 @@ fn fill_pending_query<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     }
     if let Some(query) = PENDING_QUERY.lock().unwrap().take() {
         let query = serde_json::to_string(&query).unwrap_or_default();
-        let wait = search_wait(url).as_millis().to_string();
+        let wait = search_wait().as_millis().to_string();
         let _ = window.eval(
             FILL_SCRIPT
                 .replace("__QUERY__", &query)
@@ -480,8 +480,7 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
     if !MY_SEARCH_MODE.load(Ordering::SeqCst) {
         return;
     }
-    let host = url.host_str().unwrap_or_default();
-    if host != "bing.com" && host != "www.bing.com" {
+    if !is_bing(url) {
         return;
     }
     let app = window.app_handle();
@@ -517,7 +516,7 @@ fn show_my_search_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, url: &Url) {
         "trend": trend,
         "related": related,
         "stats": bar_stats(app),
-        "waitMs": search_wait(url).as_millis() as u64,
+        "waitMs": search_wait().as_millis() as u64,
     });
     let _ = window.eval(MY_SEARCH_SCRIPT.replace("__INFO__", &info.to_string()));
 }
@@ -528,14 +527,40 @@ const SEARCH_SPACING: std::time::Duration = std::time::Duration::from_secs(8);
 /// Dernière page de résultats Bing chargée, et quand.
 static LAST_SEARCH_PAGE: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 
-/// Temps à attendre avant de proposer une nouvelle recherche, compté depuis le chargement de
-/// la dernière page de résultats (une page déjà vue, où le bandeau est remis, ne compte pas).
-fn search_wait(url: &Url) -> std::time::Duration {
+fn is_bing(url: &Url) -> bool {
+    matches!(url.host_str(), Some("bing.com" | "www.bing.com"))
+}
+
+/// Page de résultats Bing pour `query`.
+fn bing_search_url(query: &str, form: &str) -> Url {
+    let mut target = Url::parse("https://www.bing.com/search").unwrap();
+    target
+        .query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("form", form);
+    target
+}
+
+/// Retient qu'une page de résultats vient de se charger, quelle que soit la tâche qui l'a
+/// ouverte : toutes les recherches comptent dans l'écart à respecter. Une page rechargée à
+/// l'identique n'est pas une nouvelle recherche.
+fn note_search_page(url: &Url) {
+    if !is_bing(url) || !url.path().starts_with("/search") {
+        return;
+    }
     let mut last = LAST_SEARCH_PAGE.lock().unwrap();
-    if url.path().starts_with("/search") && last.as_ref().is_none_or(|(u, _)| u != url.as_str()) {
+    if last.as_ref().is_none_or(|(u, _)| u != url.as_str()) {
         *last = Some((url.to_string(), std::time::Instant::now()));
     }
-    last.as_ref()
+}
+
+/// Temps à attendre avant de proposer une nouvelle recherche, compté depuis le chargement de
+/// la dernière page de résultats.
+fn search_wait() -> std::time::Duration {
+    LAST_SEARCH_PAGE
+        .lock()
+        .unwrap()
+        .as_ref()
         .map(|(_, at)| SEARCH_SPACING.saturating_sub(at.elapsed()))
         .unwrap_or_default()
 }
@@ -593,43 +618,30 @@ fn open_free_search<R: Runtime>(app: &AppHandle<R>, from: &str, target: Url) {
 /// Boutons du bandeau « Mes recherches ». Renvoie `true` si la navigation était l'un d'eux.
 fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> bool {
     let store = &app.state::<crate::AppState>().store;
-    // Recherche associée tirée au hasard dans la page : ouverte dans une fenêtre neuve.
-    if url.path() == "/__rewards-autoplay/related-search" {
-        let query = url
-            .query_pairs()
+    let query = || {
+        url.query_pairs()
             .find(|(k, _)| k == "q")
             .map(|(_, v)| v.trim().to_string())
-            .filter(|q| !q.is_empty() && q.chars().count() <= 200);
-        if let Some(query) = query {
+            .filter(|q| !q.is_empty() && q.chars().count() <= 200)
+    };
+    let open = |target: Url| {
+        let (app, label) = (app.clone(), label.to_string());
+        // Hors du gestionnaire de navigation : y ouvrir une fenêtre bloquerait WebView2.
+        tauri::async_runtime::spawn(async move { open_free_search(&app, &label, target) });
+    };
+    // Recherche associée tirée au hasard dans la page : ouverte dans une fenêtre neuve.
+    if url.path() == "/__rewards-autoplay/related-search" {
+        if let Some(query) = query() {
             store.count_other_search();
-            let mut target = Url::parse("https://www.bing.com/search").unwrap();
-            target
-                .query_pairs_mut()
-                .append_pair("q", &query)
-                .append_pair("form", "QBRE");
-            let app = app.clone();
-            let label = label.to_string();
-            tauri::async_runtime::spawn(async move { open_free_search(&app, &label, target) });
+            open(bing_search_url(&query, "QBRE"));
         }
         return true;
     }
     // Tendance du jour de Bing : seules celles lues chez Bing sont acceptées.
     if url.path() == "/__rewards-autoplay/trend-search" {
-        let query = url
-            .query_pairs()
-            .find(|(k, _)| k == "q")
-            .map(|(_, v)| v.trim().to_string())
-            .filter(|q| crate::trends::contains(q));
-        if let Some(query) = query {
+        if let Some(query) = query().filter(|q| crate::trends::contains(q)) {
             store.mark_trend(&query);
-            let mut target = Url::parse("https://www.bing.com/search").unwrap();
-            target
-                .query_pairs_mut()
-                .append_pair("q", &query)
-                .append_pair("form", "QBLH");
-            let app = app.clone();
-            let label = label.to_string();
-            tauri::async_runtime::spawn(async move { open_free_search(&app, &label, target) });
+            open(bing_search_url(&query, "QBLH"));
         }
         return true;
     }
@@ -642,21 +654,16 @@ fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) 
         return true;
     };
     store.advance_search(launched);
-    let app = app.clone();
-    let label = label.to_string();
-    // Hors du gestionnaire de navigation : y naviguer à nouveau bloquerait WebView2.
+    if launched {
+        open(bing_search_url(&next.query, "QBLH"));
+        return true;
+    }
+    let (app, label) = (app.clone(), label.to_string());
     tauri::async_runtime::spawn(async move {
         let Some(window) = app.get_webview_window(&label) else {
             return;
         };
-        if launched {
-            let mut target = Url::parse("https://www.bing.com/search").unwrap();
-            target
-                .query_pairs_mut()
-                .append_pair("q", &next.query)
-                .append_pair("form", "QBLH");
-            open_free_search(&app, &label, target);
-        } else if let Ok(current) = window.url() {
+        if let Ok(current) = window.url() {
             show_my_search_bar(&window, &current);
         }
     });
@@ -683,27 +690,31 @@ fn keep_live_geometry<R: Runtime>(
     if window.is_minimized().unwrap_or(false) {
         return;
     }
-    let mut live = LIVE_GEOMETRY.lock().unwrap();
-    let previous = live.iter().find(|(k, _)| *k == kind).map(|(_, g)| *g);
-    let geometry = if window.is_maximized().unwrap_or(false) {
-        match previous.or(fallback) {
-            Some(g) => WindowGeometry {
-                maximized: true,
-                ..g
-            },
-            None => return,
-        }
+    // La fenêtre est interrogée AVANT de prendre le verrou : hors du thread principal, chaque
+    // question attend sa réponse. S'il attendait lui-même ce verrou (fenêtre déplacée ou
+    // fermée au même moment), l'application se bloquerait pour de bon.
+    let normal = if window.is_maximized().unwrap_or(false) {
+        None
     } else {
         match (window.outer_position(), window.inner_size()) {
-            (Ok(pos), Ok(size)) => WindowGeometry {
+            (Ok(pos), Ok(size)) => Some(WindowGeometry {
                 x: pos.x,
                 y: pos.y,
                 width: size.width,
                 height: size.height,
                 maximized: false,
-            },
+            }),
             _ => return,
         }
+    };
+    let mut live = LIVE_GEOMETRY.lock().unwrap();
+    let previous = live.iter().find(|(k, _)| *k == kind).map(|(_, g)| *g);
+    let geometry = match normal.or(previous.or(fallback).map(|g| WindowGeometry {
+        maximized: true,
+        ..g
+    })) {
+        Some(g) => g,
+        None => return,
     };
     live.retain(|(k, _)| *k != kind);
     live.push((kind, geometry));
@@ -770,13 +781,19 @@ fn remember_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>, kind: &'stati
             keep_live_geometry(&tracked, kind, store_geometry);
         }
         WindowEvent::Destroyed => {
-            let live = LIVE_GEOMETRY.lock().unwrap();
-            if let Some((_, g)) = live.iter().find(|(k, _)| *k == kind) {
+            // Copie d'abord : le verrou n'est pas gardé pendant l'écriture du fichier.
+            let last = LIVE_GEOMETRY
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map(|(_, g)| *g);
+            if let Some(g) = last {
                 tracked
                     .app_handle()
                     .state::<crate::AppState>()
                     .store
-                    .set_window_geometry(kind, *g);
+                    .set_window_geometry(kind, g);
             }
         }
         _ => {}
@@ -798,9 +815,6 @@ fn launch_edge_link<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
     true
 }
 
-/// Fenêtre de recherche demandée par le site (recherche Bing, quiz…). L'application la crée
-/// elle-même, dans la même session WebView2, pour pouvoir y remplir le champ de recherche.
-/// Une seule à la fois : la précédente est fermée, pour ne pas les accumuler.
 /// Origine d'une fenêtre de recherche : demandée par le site (`window.open`), ou ouverte par
 /// l'application sur le lien d'une tâche quand le site ne l'a pas fait.
 enum SearchSource {
@@ -870,6 +884,9 @@ const SAME_WINDOW_SCRIPT: &str = r#"(() => {
   document.addEventListener("auxclick", retarget, true);
 })();"#;
 
+/// Fenêtre de recherche demandée par le site (recherche Bing, quiz…). L'application la crée
+/// elle-même, dans la même session WebView2, pour pouvoir y remplir le champ de recherche.
+/// Une seule à la fois : la précédente est fermée, pour ne pas les accumuler.
 fn open_search_window<R: Runtime>(
     app: &AppHandle<R>,
     source: SearchSource,
@@ -882,14 +899,6 @@ fn open_search_window<R: Runtime>(
             previous.push(window);
         }
     }
-    // Les anciennes fenêtres sont fermées après coup, hors du gestionnaire en cours : fermer
-    // une fenêtre WebView2 pendant que WebView2 traite une demande de nouvelle fenêtre peut
-    // bloquer l'application.
-    tauri::async_runtime::spawn(async move {
-        for window in previous {
-            let _ = window.close();
-        }
-    });
     let label = format!(
         "{SEARCH_LABEL}-{}",
         SEARCH_COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -942,6 +951,7 @@ fn open_search_window<R: Runtime>(
             }
             let _ = handle.emit("rewards-site-navigated", payload.url().as_str());
             let _ = window.eval(SAME_WINDOW_SCRIPT);
+            note_search_page(payload.url());
             fill_pending_query(&window, payload.url());
             maybe_close_after_search(&handle, payload.url());
             show_my_search_bar(&window, payload.url());
@@ -949,11 +959,27 @@ fn open_search_window<R: Runtime>(
         .build()
         .inspect(|window| {
             remember_geometry(window, GEOMETRY_SEARCH);
+            // Les anciennes fenêtres sont fermées une fois la nouvelle créée, hors du
+            // gestionnaire en cours : en fermer une pendant que WebView2 traite une demande
+            // de nouvelle fenêtre peut bloquer l'application.
+            tauri::async_runtime::spawn(async move {
+                for window in previous {
+                    let _ = window.close();
+                }
+            });
             if direct {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         })
+}
+
+/// Une fenêtre Rewards, de recherche ou de connexion est ouverte : l'utilisateur est
+/// probablement en train de s'en servir.
+pub fn task_window_open<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.webview_windows().keys().any(|label| {
+        label.starts_with(SEARCH_LABEL) || label == SITE_LABEL || label.contains("login")
+    })
 }
 
 /// Fermeture de la fenêtre Rewards par l'application elle-même (tâche suivante).
@@ -1002,8 +1028,7 @@ pub fn open_site<R: Runtime>(
     *AUTO_CLOSE.lock().unwrap() = auto_close;
     // Le bandeau « Mes recherches » ne sert qu'aux recherches libres : Bing ouvert
     // directement, ou l'activité « Rechercher pour gagner ». Toute autre tâche le retire.
-    let free_search = matches!(url.host_str(), Some("bing.com" | "www.bing.com"))
-        || click_title.as_deref().is_some_and(is_search_to_earn);
+    let free_search = is_bing(&url) || click_title.as_deref().is_some_and(is_search_to_earn);
     MY_SEARCH_MODE.store(free_search, Ordering::SeqCst);
     // Une tâche ouverte hors session guidée met fin à la session.
     *GUIDE.lock().unwrap() = guide;
@@ -1092,6 +1117,7 @@ pub fn open_site<R: Runtime>(
                     let _ = window.eval(GUIDE_SCRIPT.replace("__STEP__", &step));
                 }
             }
+            note_search_page(payload.url());
             // Certains liens s'ouvrent dans la même fenêtre plutôt que dans une nouvelle.
             fill_pending_query(&window, payload.url());
             maybe_close_after_search(window.app_handle(), payload.url());

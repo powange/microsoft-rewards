@@ -83,14 +83,21 @@ fn tier_from(value: &str) -> Option<Subscription> {
 /// demandée par l'utilisateur, qui peut s'y reconnecter si Microsoft le demande) ; sinon
 /// elle reste cachée et abandonne au bout d'une minute.
 pub async fn detect<R: Runtime>(app: &AppHandle<R>, visible: bool) -> Result<Subscription, String> {
+    // Détection précédente encore ouverte : on attend sa fermeture, son nom étant réutilisé.
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.close();
+        let _ = window.destroy();
+        for _ in 0..40 {
+            if app.get_webview_window(LABEL).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
     let (sender, receiver) = oneshot::channel();
     *PENDING.lock().unwrap() = Some(sender);
 
     let handle = app.clone();
-    WebviewWindowBuilder::new(
+    let window = WebviewWindowBuilder::new(
         app,
         LABEL,
         WebviewUrl::External(Url::parse(SERVICES_URL).unwrap()),
@@ -125,16 +132,30 @@ pub async fn detect<R: Runtime>(app: &AppHandle<R>, visible: bool) -> Result<Sub
     })
     .build()
     .map_err(|e| e.to_string())?;
+    // Fenêtre fermée par l'utilisateur : inutile d'attendre la fin du délai.
+    window.on_window_event(|event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            PENDING.lock().unwrap().take();
+        }
+    });
 
     let limit = if visible { 180 } else { 60 };
     let result = tokio::time::timeout(Duration::from_secs(limit), receiver).await;
+    // Page où la détection s'est arrêtée, sans ses paramètres (ils peuvent être personnels).
+    let stopped_at = app
+        .get_webview_window(LABEL)
+        .and_then(|w| w.url().ok())
+        .map(|u| format!("{}{}", u.host_str().unwrap_or_default(), u.path()))
+        .unwrap_or_default();
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.close();
     }
     let tier = match result {
         Ok(Ok(tier)) => tier,
-        _ => {
-            *PENDING.lock().unwrap() = None;
+        Ok(Err(_)) => return Err("la fenêtre a été fermée avant la fin de la détection".into()),
+        Err(_) => {
+            PENDING.lock().unwrap().take();
+            log::info!("Détection Game Pass arrêtée sur la page {stopped_at}");
             return Err("la page « Services et abonnements » ne s'est pas affichée à temps".into());
         }
     };
@@ -163,6 +184,15 @@ pub async fn detect_weekly<R: Runtime>(app: &AppHandle<R>) {
     {
         return;
     }
+    // Un échec ne se répare pas tout seul (reconnexion demandée…) : pas de nouvel essai à
+    // chaque démarrage, le bouton des paramètres reste disponible.
+    if store
+        .subscription_attempt()
+        .is_some_and(|d| (0..7).contains(&(today - d).num_days()))
+    {
+        return;
+    }
+    store.set_subscription_attempt(today);
     if let Err(err) = detect(app, false).await {
         log::info!("Formule Game Pass non détectée : {err}");
     }

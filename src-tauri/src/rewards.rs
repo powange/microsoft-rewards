@@ -380,7 +380,16 @@ pub async fn fetch<R: Runtime>(
     if final_url.host_str() != Some("rewards.bing.com") || !final_url.path().starts_with("/earn") {
         return Err(FetchError::NotLoggedIn);
     }
-    let dashboard = match get(client, &cookie, &format!("{REWARDS_ORIGIN}dashboard")).await {
+    // Les deux lectures suivantes ne dépendent pas l'une de l'autre : faites en même temps.
+    let (dashboard_url, earn_url) = (
+        format!("{REWARDS_ORIGIN}dashboard"),
+        format!("{REWARDS_ORIGIN}earn"),
+    );
+    let (dashboard, rsc) = tokio::join!(
+        get(client, &cookie, &dashboard_url),
+        get_rsc(client, &cookie, &earn_url)
+    );
+    let dashboard = match dashboard {
         Ok((html, _)) => {
             save_diagnostic(app, "dashboard", &html);
             Some(html)
@@ -409,7 +418,7 @@ pub async fn fetch<R: Runtime>(
 
     // Certaines cartes (bonus de recherche à durée limitée…) ne sont envoyées que dans les
     // données que le site redemande après l'affichage (format RSC) : on les y lit aussi.
-    match get_rsc(client, &cookie, &format!("{REWARDS_ORIGIN}earn")).await {
+    match rsc {
         Ok(rsc) => {
             save_diagnostic(app, "earn-rsc", &rsc);
             if add_missing_cards(&mut summary, &rsc) > 0 {
@@ -520,7 +529,6 @@ async fn get(
     Ok((html, final_url))
 }
 
-/// Garde la dernière page lue pour diagnostiquer un changement de format côté Microsoft.
 /// Page de quête à relire, ou reprise de la dernière lecture.
 enum QuestSource {
     Cached(QuestPage),
@@ -582,6 +590,7 @@ pub fn forget_quest_pages() {
 const DIAGNOSTIC_EVERY: Duration = Duration::from_secs(3600);
 static DIAGNOSTICS_SAVED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
+/// Garde la dernière page lue pour diagnostiquer un changement de format côté Microsoft.
 fn save_diagnostic<R: Runtime>(app: &AppHandle<R>, name: &str, html: &str) {
     let mut saved = DIAGNOSTICS_SAVED.lock().unwrap();
     let saved = saved.get_or_insert_with(HashMap::new);
@@ -1522,37 +1531,35 @@ fn task_kind(url: Option<&str>, texts: &[&str]) -> Option<TaskKind> {
     }
 }
 
-/// Ce que demande de chercher une consigne « Recherchez sur Bing … » :
-/// « Recherchez sur Bing pour trouver des billets pour des concerts près de chez vous »
-/// → « billets pour des concerts près de chez vous ».
 /// Recherches courtes et naturelles pour les cartes « Explorer sur Bing », selon un mot de
 /// leur identifiant (`ENUS_mattress_exploreonbing_…`). La description de la carte donne
 /// sinon une recherche longue et peu naturelle (« matelas les mieux notés à des prix… »).
+/// Les mots sont au singulier, sans terminaison : ils reconnaissent aussi le pluriel.
 const EXPLORE_QUERIES: &[(&str, &str)] = &[
     ("mattress", "achat matelas"),
-    ("petsupplies", "achat jouet chien"),
+    ("petsuppl", "achat jouet chien"),
     ("flowerdelivery", "livraison de fleurs"),
     ("restaurant", "restaurant livraison"),
-    ("translations", "traduction anglais français"),
+    ("translation", "traduction anglais français"),
     ("creditreport", "score de crédit"),
     ("weather", "météo"),
-    ("bankaccounts", "comparatif comptes bancaires"),
-    ("flights", "billet d'avion pas cher"),
-    ("hotels", "réservation hôtel"),
+    ("bankaccount", "comparatif comptes bancaires"),
+    ("flight", "billet d'avion pas cher"),
+    ("hotel", "réservation hôtel"),
     ("recipe", "recette ratatouille maison"),
-    ("movies", "films au cinéma"),
-    ("jobs", "offres d'emploi"),
-    ("usedcars", "voiture d'occasion"),
+    ("movie", "films au cinéma"),
+    ("job", "offres d'emploi"),
+    ("usedcar", "voiture d'occasion"),
     ("realestate", "maison à vendre"),
     ("insurance", "comparateur assurance"),
     ("shopping", "cadeau"),
-    ("cellphoneplans", "forfait mobile pas cher"),
-    ("cruises", "croisière pas chère"),
-    ("internetproviders", "comparatif box internet"),
+    ("cellphoneplan", "forfait mobile pas cher"),
+    ("cruise", "croisière pas chère"),
+    ("internetprovider", "comparatif box internet"),
     ("personalloan", "simulation prêt personnel"),
     ("dictionary", "définition sérendipité"),
     ("financemarket", "cours du CAC 40"),
-    ("timezonedates", "heure à New York"),
+    ("timezone", "heure à New York"),
 ];
 
 fn explore_query(id: &str) -> Option<String> {
@@ -1566,6 +1573,9 @@ fn explore_query(id: &str) -> Option<String> {
         .map(|(_, query)| query.to_string())
 }
 
+/// Ce que demande de chercher une consigne « Recherchez sur Bing … » :
+/// « Recherchez sur Bing pour trouver des billets pour des concerts près de chez vous »
+/// → « billets pour des concerts près de chez vous ».
 fn search_query(texts: &[&str]) -> Option<String> {
     const PREFIXES: [&str; 6] = [
         "recherchez sur bing",
@@ -1912,6 +1922,15 @@ c:{{"UnlockCriteria":{{"newLevel2":"Niveau Argent requis","tomorrow":"Déverroui
             explore_query("ENUS_recipe_exploreonbing_activation_Evergreen").as_deref(),
             Some("recette ratatouille maison")
         );
+        for id in [
+            "ENUS_flight_exploreonbing_x",
+            "ENUS_flights_exploreonbing_x",
+        ] {
+            assert_eq!(
+                explore_query(id).as_deref(),
+                Some("billet d'avion pas cher")
+            );
+        }
         assert_eq!(explore_query("ENUS_mattress_offer"), None);
         let q = |t: &str| search_query(&[t]);
         assert_eq!(

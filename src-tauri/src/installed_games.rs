@@ -88,11 +88,14 @@ fn run_listing() -> Result<Listing, String> {
     Err("disponible seulement sous Windows".into())
 }
 
-/// Jeux installés, triés par nom. `catalog` : familles du catalogue Game Pass → gratuit.
-pub async fn list(catalog: BTreeMap<String, bool>) -> Result<Vec<InstalledGame>, String> {
-    let listing = tauri::async_runtime::spawn_blocking(run_listing)
-        .await
-        .map_err(|e| e.to_string())??;
+/// Jeux installés, triés par nom. `catalog` : familles du catalogue Game Pass → gratuit, lu
+/// en même temps que la liste de Windows (les deux prennent plusieurs secondes).
+pub async fn list(
+    catalog: impl std::future::Future<Output = BTreeMap<String, bool>>,
+) -> Result<Vec<InstalledGame>, String> {
+    let listing = tauri::async_runtime::spawn_blocking(run_listing);
+    let catalog = catalog.await;
+    let listing = listing.await.map_err(|e| e.to_string())??;
     Ok(select_games(listing, &catalog))
 }
 

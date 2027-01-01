@@ -298,6 +298,10 @@ struct Persisted {
     subscription_checked: Option<NaiveDate>,
     /// Version du détecteur qui l'a faite (0 : avant la version 2).
     subscription_detector: u32,
+    /// Dernier essai de détection discrète, réussi ou non.
+    subscription_attempt: Option<NaiveDate>,
+    /// Refus du service des quêtes Xbox : moment et raison.
+    xbox_refused: Option<(chrono::DateTime<chrono::Utc>, String)>,
     /// Avancement dans « Mes recherches ».
     my_search: MySearchState,
     /// Dernière position et taille des fenêtres Rewards et de recherche Bing, par type.
@@ -435,8 +439,10 @@ impl Store {
 
     /// Remplace tout l'état par une sauvegarde, après avoir vérifié qu'elle se lit.
     pub fn import_json(&self, text: &str) -> Result<(), String> {
-        let imported: Persisted = serde_json::from_str(text)
+        let mut imported: Persisted = serde_json::from_str(text)
             .map_err(|e| format!("fichier de sauvegarde illisible : {e}"))?;
+        // Une ancienne sauvegarde peut contenir l'ancien suivi Xbox.
+        migrate_xbox_sessions(&mut imported);
         let mut data = self.data.lock().unwrap();
         *data = imported;
         self.save(&data);
@@ -692,6 +698,29 @@ impl Store {
         self.save(&data);
     }
 
+    pub fn subscription_attempt(&self) -> Option<NaiveDate> {
+        self.data.lock().unwrap().subscription_attempt
+    }
+
+    pub fn set_subscription_attempt(&self, day: NaiveDate) {
+        let mut data = self.data.lock().unwrap();
+        data.subscription_attempt = Some(day);
+        self.save(&data);
+    }
+
+    /// Dernier refus du service des quêtes Xbox, gardé d'un démarrage à l'autre.
+    pub fn xbox_refused(&self) -> Option<(chrono::DateTime<chrono::Utc>, String)> {
+        self.data.lock().unwrap().xbox_refused.clone()
+    }
+
+    pub fn set_xbox_refused(&self, refused: Option<(chrono::DateTime<chrono::Utc>, String)>) {
+        let mut data = self.data.lock().unwrap();
+        if data.xbox_refused != refused {
+            data.xbox_refused = refused;
+            self.save(&data);
+        }
+    }
+
     pub fn subscription_checked(&self) -> Option<NaiveDate> {
         self.data.lock().unwrap().subscription_checked
     }
@@ -718,12 +747,17 @@ impl Store {
         if !data.sent_alerts.insert(key.to_string()) {
             return false;
         }
-        // Les clés portent une date ou un identifiant de quête : on garde les 500 dernières.
+        // Au plus 500 clés. Les quêtes expirées, de loin les plus nombreuses, partent d'abord ;
+        // jamais la clé qui vient d'être ajoutée, sinon son alerte reviendrait sans fin.
         while data.sent_alerts.len() > 500 {
-            let first = data.sent_alerts.iter().next().cloned();
-            if let Some(first) = first {
-                data.sent_alerts.remove(&first);
-            }
+            let oldest = data
+                .sent_alerts
+                .iter()
+                .filter(|k| *k != key)
+                .min_by_key(|k| !k.starts_with("expire#"))
+                .cloned();
+            let Some(oldest) = oldest else { break };
+            data.sent_alerts.remove(&oldest);
         }
         self.save(&data);
         true
@@ -1092,5 +1126,34 @@ mod tests {
         sorted.sort();
         assert_eq!(sorted, (0..10).collect::<Vec<_>>());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn alertes_nombreuses_sans_repetition() {
+        let path = std::env::temp_dir().join(format!("rewards-alerts-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::load(path.clone());
+        {
+            let mut data = store.data.lock().unwrap();
+            for i in 0..500 {
+                data.sent_alerts.insert(format!("expire#{i:03}"));
+            }
+        }
+        // « anniversaire » est la première clé dans l'ordre alphabétique : elle doit rester.
+        assert!(store.first_alert("anniversaire#2027"));
+        assert!(!store.first_alert("anniversaire#2027"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn refus_xbox_garde_apres_redemarrage() {
+        let path = std::env::temp_dir().join(format!("rewards-xbox-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::load(path.clone());
+        store.set_xbox_refused(Some((chrono::Utc::now(), "HTTP 403".into())));
+        assert_eq!(store.reload().xbox_refused(), store.xbox_refused());
+        store.set_xbox_refused(None);
+        assert!(store.reload().xbox_refused().is_none());
+        let _ = std::fs::remove_file(&path);
     }
 }

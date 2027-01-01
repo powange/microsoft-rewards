@@ -127,7 +127,9 @@ function scheduleTaskRefresh(delay, recheck) {
 }
 
 listen("rewards-site-navigated", () => scheduleTaskRefresh(TASK_REFRESH_DELAY_MS, true));
-listen("rewards-site-closed", () => refresh());
+// Fenêtre fermée juste après une tâche : Microsoft met quelques secondes à la compter, et une
+// seconde lecture a lieu si rien n'a changé.
+listen("rewards-site-closed", () => scheduleTaskRefresh(3_000, true));
 
 /** Vignette à gauche du titre, comme sur le site Rewards et dans l'app Xbox. */
 function withThumb(imageUrl, ...children) {
@@ -157,13 +159,13 @@ function kindTag(kind) {
 
 const isSearch = (kind) => kind === "search" || kind === "searchManual";
 
-/** Page du site où se trouve l'activité : tableau de bord pour celles du jour, sinon page Gagner. */
 /**
  * Bonus « cherchez plus » (« Sans blague : gagnez 100 points/jour ») : il compte les
  * recherches Bing. Il s'ouvre comme les recherches libres, sur Bing avec le bandeau.
  */
 const isSearchPromo = (activity) => /banner_search/i.test(activity.id);
 
+/** Page du site où se trouve l'activité : tableau de bord pour celles du jour, sinon page Gagner. */
 function activityPage(activity) {
   return state.summary?.dailySet.some((a) => a.id === activity.id) ? DAILY_URL : EARN_URL;
 }
@@ -777,7 +779,7 @@ function renderXboxLive() {
       h("summary", {}, "Quêtes Xbox réelles indisponibles ", h("span", { class: "tag" }, "Expérimental")),
       h("p", { class: "muted small" }, `Connecté${status.gamertag ? ` en tant que ${status.gamertag}` : ""}, mais le service des quêtes de Microsoft n'accepte que l'app Xbox elle-même. Le suivi manuel ci-dessous le remplace ; un nouvel essai a lieu une fois par jour.`),
       h("span", { class: "btnrow" },
-        h("button", { class: "btn small", type: "button", disabled: loading, onclick: () => loadXbox(true) }, loading ? "Essai…" : "Réessayer"),
+        h("button", { class: "btn small", type: "button", disabled: loading, onclick: () => loadXbox(true, true) }, loading ? "Essai…" : "Réessayer"),
         h("button", { class: "btn small ghost", type: "button", onclick: xboxLogout }, "Se déconnecter de Xbox Live"))));
     return;
   }
@@ -807,7 +809,7 @@ function renderXboxLive() {
   box.replaceChildren(...parts);
 }
 
-async function loadXbox(force) {
+async function loadXbox(force, retry = false) {
   xboxLive.status = await invoke("xbox_status");
   if (!xboxLive.status.connected) {
     xboxLive.rewards = null;
@@ -817,7 +819,7 @@ async function loadXbox(force) {
   xboxLive.loading = true;
   renderXboxLive();
   try {
-    xboxLive.rewards = await invoke("xbox_rewards", { force });
+    xboxLive.rewards = await invoke("xbox_rewards", { force, retry });
     xboxLive.error = null;
     if (xboxLive.rewards.gamertag) xboxLive.status.gamertag = xboxLive.rewards.gamertag;
   } catch (err) {
@@ -1540,6 +1542,8 @@ $("detect-subscription").addEventListener("click", async () => {
 
 listen("settings-updated", (event) => {
   renderSettings(event.payload);
+  // Les quêtes et barèmes Xbox dépendent de la formule.
+  refreshXboxProgress();
   renderSubscriptionStatus();
 });
 
