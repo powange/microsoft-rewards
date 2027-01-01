@@ -6,8 +6,8 @@ Chaque personne a son compte et son PC ; personne ne voit les données des autre
 
 ## Installer avec Portainer et Nginx Proxy Manager
 
-1. Dans Portainer, **Networks** : repérez le réseau du conteneur Nginx Proxy Manager (souvent `npm_default` ou `nginx-proxy-manager_default`).
-2. **Stacks › Add stack › Web editor** : collez le contenu de [compose.yml](compose.yml). Dans **Environment variables**, ajoutez `NPM_NETWORK` avec le nom du réseau, puis **Deploy the stack**.
+1. Le conteneur rejoint le réseau Docker `proxy-network`, celui de Nginx Proxy Manager. S'il porte un autre nom chez vous (Portainer, **Networks**), changez-le à la fin du fichier.
+2. **Stacks › Add stack › Web editor** : collez le contenu de [compose.yml](compose.yml), puis **Deploy the stack**.
 3. Dans Nginx Proxy Manager, **Add Proxy Host** :
    - Domain Names : votre adresse, par exemple `rewards.exemple.fr` ;
    - Scheme `http`, Forward Hostname `rewards-autoplay`, Forward Port `8080` ;
