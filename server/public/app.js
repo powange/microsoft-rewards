@@ -205,6 +205,8 @@ function renderStatus() {
     : device === undefined ? "Chargement…"
       : !device ? "Aucun PC associé"
         : `${device.name} · ${online ? "connecté" : `hors ligne, vu ${when(device.seen)}`}${fetched ? ` · points lus ${when(new Date(fetched))}` : ""}`;
+  $("version-server").textContent = last.server ?? "—";
+  $("version-app").textContent = state?.version ?? (device ? "pas encore reçue" : "aucun PC associé");
   $("refresh").disabled = !online || Boolean(pending);
   $("device").replaceChildren(h("p", {}, device ? `« ${device.name} », associé ${when(device.paired)}.` : "Aucun PC n'est associé à votre compte."));
   $("pair").textContent = device ? "Associer un autre PC" : "Associer mon PC";

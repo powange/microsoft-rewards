@@ -65,6 +65,7 @@ test("chaque utilisateur ne voit que son PC", async (t) => {
   assert.equal(a.state.summary.availablePoints, 111);
   assert.equal(b.state.summary.availablePoints, 222);
   assert.equal(b.device.name, "PC Bob");
+  assert.match(b.server, /^\d+\.\d+\.\d+/);
   // Un ordre de Bob n'arrive que sur le PC de Bob.
   const aliceWait = alicePc.agent("GET", "/api/agent/commands?wait=1");
   const bobWait = bobPc.agent("GET", "/api/agent/commands?wait=5");

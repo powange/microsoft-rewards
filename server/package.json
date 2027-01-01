@@ -1,5 +1,6 @@
 {
   "name": "rewards-autoplay-server",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },

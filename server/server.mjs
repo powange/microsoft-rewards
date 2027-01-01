@@ -85,6 +85,10 @@ function openDatabase(path) {
   return db;
 }
 
+/** Version du serveur, suivie du commit de l'image (absent hors de l'image publiée). */
+const VERSION = [JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version,
+  process.env.COMMIT ? `(${process.env.COMMIT.slice(0, 7)})` : ""].filter(Boolean).join(" ");
+
 const PUBLIC = new URL("./public/", import.meta.url);
 const FILES = Object.fromEntries([
   ["/", "index.html", "text/html; charset=utf-8"],
@@ -305,6 +309,7 @@ export function createApp({ dataDir, insecure = false, log = console.log }) {
       const body = {
         device: device ? { name: device.name, paired: device.paired, seen: Math.max(device.seen, seen.get(user.id) ?? 0), online: isOnline(user.id) } : null,
         received: state?.received ?? null,
+        server: VERSION,
       };
       // L'état n'est renvoyé que s'il a changé depuis la dernière lecture du navigateur.
       if (state && Number(url.searchParams.get("since")) !== state.received) {
@@ -479,6 +484,6 @@ export function createApp({ dataDir, insecure = false, log = console.log }) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const port = Number(process.env.PORT) || 8080;
   const app = createApp({ dataDir: process.env.DATA_DIR || "/data", insecure: process.env.INSECURE_HTTP === "1" });
-  app.server.listen(port, () => console.log(`Rewards Autoplay : serveur prêt sur le port ${port}`));
+  app.server.listen(port, () => console.log(`Rewards Autoplay : serveur ${VERSION} prêt sur le port ${port}`));
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, app.stop);
 }
