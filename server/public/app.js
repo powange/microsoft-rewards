@@ -153,11 +153,44 @@ const launchTask = (key, task) => order({ type: "task", key }, `Ouverture de « 
   hold(alone ? 20 : 5);
   toast(alone ? `« ${task.title} » : la recherche se fait sur le PC.` : `« ${task.title} » est ouverte sur le PC : terminez-la là-bas.`);
 });
-const launchSearch = () => order({ type: "search" }, "Recherche lancée sur le PC…", 20, (error) => {
+const launchSearch = () => order({ type: "search" }, "Recherche lancée sur le PC…", 25, (error) => {
   if (error) return toast(`Impossible : ${error}.`);
-  // Microsoft ne compte pas deux recherches trop rapprochées.
-  hold(10);
+  // Microsoft ne compte pas deux recherches trop rapprochées. Depuis la 0.10.0, le PC répond
+  // une fois les résultats affichés ; avant, dès l'ouverture de la fenêtre.
+  hold(last.state?.search ? 8 : 10);
+  reading = { fetchedAt: last.state?.summary?.fetchedAt, until: Date.now() + 30_000 };
 });
+const nextSearchText = (state) => (state.nextSearch ? `Prochaine recherche : « ${state.nextSearch} »` : "Une tendance du jour de Bing sera proposée.");
+
+/** Points en attente de lecture après une recherche. */
+let reading = null;
+/** Solde au début des recherches en cours. */
+let sessionStart = null;
+let sessionTimer;
+/** Panneau des recherches qui s'enchaînent : points, recherche suivante (un appui, une recherche), arrêt. */
+function renderSession() {
+  clearTimeout(sessionTimer);
+  const { state } = last;
+  const summary = state?.summary;
+  const open = Boolean(can("search") && summary && state.search?.open);
+  $("session").hidden = !open;
+  document.body.classList.toggle("searching", open);
+  if (!open) { sessionStart = null; return; }
+  sessionStart ??= summary.availablePoints;
+  if (reading && (summary.fetchedAt !== reading.fetchedAt || Date.now() > reading.until)) reading = null;
+  const { today, bonus } = state.search;
+  const counters = summary.searches.filter((c) => !/mobile/i.test(c.label));
+  $("session-gauges").replaceChildren(...counters.flatMap((c) => gauge(c.label, c.progress, c.max)), ...(bonus ? gauge(bonus.title, bonus.progress, bonus.max) : []));
+  const gained = summary.availablePoints - sessionStart;
+  $("session-text").textContent = [`${today} recherche${today > 1 ? "s" : ""} aujourd'hui`, gained > 0 ? `+${number.format(gained)} points` : null, reading ? "lecture des points…" : null].filter(Boolean).join(" · ");
+  const full = counters.length > 0 && [...counters, ...(bonus ? [bonus] : [])].every((c) => c.progress >= c.max);
+  $("session-next").textContent = full ? "Maximum du jour atteint." : nextSearchText(state);
+  const left = Math.ceil((busyUntil - Date.now()) / 1000);
+  $("session-search").textContent = pending ? "Patientez…" : left > 0 ? `Recherche suivante dans ${left} s` : "Recherche suivante ▸";
+  $("session-search").disabled = busy();
+  $("session-stop").disabled = Boolean(pending);
+  if (left > 0 || reading) sessionTimer = setTimeout(renderSession, 500);
+}
 const setXbox = (activity, done) => order({ type: "xbox", activity, done }, "Enregistrement…", 20, (error) => { if (error) toast(`Impossible : ${error}.`); });
 
 const closeWindow = (window) => order({ type: "close", window }, "Fermeture sur le PC…", 20, (error) => { if (error) toast(`Impossible : ${error}.`); });
@@ -205,7 +238,7 @@ async function poll() {
     if (me) {
       renderStatus();
       clearTimeout(pollTimer);
-      if (!document.hidden) pollTimer = setTimeout(poll, pending ? 1000 : 5000);
+      if (!document.hidden) pollTimer = setTimeout(poll, pending ? 1000 : reading ? 1500 : 5000);
     }
   }
 }
@@ -252,6 +285,7 @@ const XBOX = [
 function renderState() {
   const state = last.state;
   const summary = state?.summary;
+  renderSession();
   $("points").textContent = summary ? number.format(summary.availablePoints) : "—";
   const level = summary?.levelStatus;
   $("level").textContent = [level?.name ?? summary?.level, level ? `${number.format(level.monthPoints)} pts ce mois-ci` : null].filter(Boolean).join(" · ");
@@ -273,9 +307,9 @@ function renderState() {
   if (!summary) return;
 
   $("searches").replaceChildren(...(summary.searches.length ? summary.searches.flatMap((c) => gauge(c.label, c.progress, c.max)) : [h("p", { class: "muted" }, "Aucun compteur renvoyé par Microsoft.")]));
-  $("search-box").hidden = !can("search");
+  $("search-box").hidden = !can("search") || Boolean(state.search?.open);
   $("search-next").disabled = busy();
-  $("search-text").textContent = state.nextSearch ? `Prochaine recherche : « ${state.nextSearch} »` : "Une tendance du jour de Bing sera proposée.";
+  $("search-text").textContent = nextSearchText(state);
   const goal = state.goal;
   $("goal-panel").hidden = !goal;
   if (goal) $("goal").replaceChildren(...gauge(goal.title, Math.min(summary.availablePoints, goal.price), goal.price));
@@ -347,6 +381,8 @@ function renderHistory(history) {
 
 $("refresh").addEventListener("click", run(() => order({ type: "refresh" }, "Actualisation sur le PC…", 90)));
 $("search-next").addEventListener("click", run(launchSearch));
+$("session-search").addEventListener("click", run(launchSearch));
+$("session-stop").addEventListener("click", run(() => closeWindow(undefined)));
 $("close-all").addEventListener("click", run(() => closeWindow(undefined)));
 
 // ---------- Compte ----------
@@ -422,6 +458,7 @@ async function start() {
   me = info;
   last = {};
   pending = null;
+  reading = null;
   busyUntil = 0;
   $("who").textContent = me.user;
   $("users-panel").hidden = !me.admin;

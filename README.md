@@ -28,7 +28,7 @@ Application Windows (Rust + Tauri 2) qui suit vos points Microsoft Rewards et vo
 - Suivi manuel des quêtes Xbox (sans connexion Xbox Live) : jeu quotidien coché à la main, bonus hebdomadaire (5 jours), jeux différents du mois pour les packs 4 et 8 jeux.
 - Mode **Rappels** : une notification par jour à l'heure choisie, avec ce qu'il reste à faire, dont les séries dont l'étape du jour n'est pas faite.
 - Zone de notification : fermer la fenêtre ne quitte pas l'application. Démarrage avec Windows en option.
-- Accès à distance : points, tâches, séries et quêtes visibles depuis un téléphone, avec son propre serveur ([server/](server/README.md)) ; plusieurs utilisateurs, chacun avec son PC.
+- Accès à distance : points, tâches, séries et quêtes visibles depuis un téléphone, avec son propre serveur ([server/](server/README.md)) ; plusieurs utilisateurs, chacun avec son PC. Les recherches libres s'y enchaînent une par une, avec les points relus après chacune.
 - Mise à jour depuis l'application (Paramètres › Mises à jour, ou menu de l'icône), avec recherche automatique à intervalle réglable et installation automatique en option.
 
 Le mode **Automatique** (lancement des jeux installés) n'est pas encore disponible. Le règlement Microsoft Rewards interdit les outils automatisés pour gagner des points : un compte qui l'utilise risque une suspension.

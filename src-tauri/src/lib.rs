@@ -202,8 +202,8 @@ async fn refresh_now<R: Runtime>(app: &AppHandle<R>) -> Result<RewardsSummary, F
         Ok(summary) => {
             let previous = state.summary.lock().unwrap().replace(summary.clone());
             auth::update_search_bars(app);
-            if previous.is_some_and(|p| !p.pc_searches_done())
-                && summary.pc_searches_done()
+            if previous.is_some_and(|p| !p.free_searches_done())
+                && summary.free_searches_done()
                 && auth::close_free_search(app)
             {
                 notify(

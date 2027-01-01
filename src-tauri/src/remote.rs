@@ -357,6 +357,12 @@ fn snapshot<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
             .collect::<Vec<_>>(),
     });
     let summary = state.summary.lock().unwrap().clone();
+    // Recherches libres : en cours ou non, nombre du jour et bonus « cherchez plus ».
+    body["search"] = json!({
+        "open": crate::auth::free_search_open(app),
+        "today": state.store.searches_done_today(),
+        "bonus": summary.as_ref().and_then(RewardsSummary::search_bonus),
+    });
     // Sans données à cause d'une panne, le champ est absent : le serveur garde les dernières.
     if summary.is_some() || read == Err(ReadProblem::LoggedOut) {
         body["summary"] = json!(summary);

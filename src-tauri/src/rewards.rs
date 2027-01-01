@@ -217,6 +217,28 @@ pub struct LevelRequirement {
     pub activities: Option<i64>,
 }
 
+/// Avancement d'un bonus de recherches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchBonus {
+    pub title: String,
+    pub progress: i64,
+    pub max: i64,
+}
+
+/// Premier « 12/100 » d'un texte.
+fn fraction(text: &str) -> Option<(i64, i64)> {
+    text.match_indices('/').find_map(|(at, _)| {
+        let before = text[..at].trim_end();
+        let digits = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let after = text[at + 1..].trim_start();
+        let end = after
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after.len());
+        let (value, max) = (before[digits..].parse().ok()?, after[..end].parse().ok()?);
+        (max > 0).then_some((value, max))
+    })
+}
+
 impl RewardsSummary {
     /// Points de recherche encore disponibles aujourd'hui.
     pub fn search_points_left(&self) -> i64 {
@@ -234,6 +256,28 @@ impl RewardsSummary {
             .filter(|c| !c.label.to_lowercase().contains("mobile"))
             .peekable();
         pc.peek().is_some() && pc.all(|c| c.max > 0 && c.progress >= c.max)
+    }
+
+    /// Bonus « cherchez plus » (« Sans blague : gagnez 100 points/jour »), dont l'avancement
+    /// est écrit dans sa description (« 12/100 points »).
+    pub fn search_bonus(&self) -> Option<SearchBonus> {
+        let activity = self
+            .daily_set
+            .iter()
+            .chain(&self.more)
+            .find(|a| !a.locked && a.id.to_lowercase().contains("banner_search"))?;
+        let (progress, max) = fraction(&activity.description)?;
+        Some(SearchBonus {
+            title: activity.title.clone(),
+            progress: if activity.complete { max } else { progress },
+            max,
+        })
+    }
+
+    /// Plus rien à gagner avec des recherches libres sur PC : maximum du jour atteint, et
+    /// bonus de recherches terminé s'il y en a un.
+    pub fn free_searches_done(&self) -> bool {
+        self.pc_searches_done() && self.search_bonus().is_none_or(|b| b.progress >= b.max)
     }
 
     /// Recherches Bing encore à faire dans les activités et les étapes de quêtes.
@@ -2068,5 +2112,13 @@ c:{{"UnlockCriteria":{{"newLevel2":"Niveau Argent requis","tomorrow":"Déverroui
             .contains("erreur 503"));
         assert!(FetchError::Http(503, "u".into()).is_transient());
         assert!(!FetchError::Http(404, "u".into()).is_transient());
+    }
+
+    #[test]
+    fn avancement_du_bonus_de_recherches() {
+        assert_eq!(fraction("Cherchez plus. 12/100 points"), Some((12, 100)));
+        assert_eq!(fraction("et/ou 3 / 30 pts"), Some((3, 30)));
+        assert_eq!(fraction("100 points/jour"), None);
+        assert_eq!(fraction("0/0"), None);
     }
 }

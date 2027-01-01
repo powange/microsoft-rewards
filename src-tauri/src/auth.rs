@@ -645,14 +645,59 @@ fn bing_search_url(query: &str, form: &str) -> Url {
 /// Retient qu'une page de résultats vient de se charger, quelle que soit la tâche qui l'a
 /// ouverte : toutes les recherches comptent dans l'écart à respecter. Une page rechargée à
 /// l'identique n'est pas une nouvelle recherche.
-fn note_search_page(url: &Url) {
+fn note_search_page<R: Runtime>(app: &AppHandle<R>, url: &Url) {
     if !is_bing(url) || !url.path().starts_with("/search") {
         return;
     }
-    let mut last = LAST_SEARCH_PAGE.lock().unwrap();
-    if last.as_ref().is_none_or(|(u, _)| u != url.as_str()) {
+    {
+        let mut last = LAST_SEARCH_PAGE.lock().unwrap();
+        if last.as_ref().is_some_and(|(u, _)| u == url.as_str()) {
+            return;
+        }
         *last = Some((url.to_string(), std::time::Instant::now()));
     }
+    if MY_SEARCH_MODE.load(Ordering::SeqCst) {
+        tauri::async_runtime::spawn(read_points_after_search(app.clone()));
+    }
+}
+
+/// Numéro de la dernière recherche libre affichée.
+static FREE_SEARCH_NUMBER: AtomicUsize = AtomicUsize::new(0);
+/// Lectures des points après une recherche libre : la première avant que la suivante soit
+/// possible, la seconde si Microsoft n'avait encore rien compté.
+const POINTS_DELAYS: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(6),
+    std::time::Duration::from_secs(14),
+];
+
+/// Relit les points après chaque recherche libre, même quand elles s'enchaînent ou que la
+/// fenêtre principale est cachée (ses minuteries sont alors ralenties).
+async fn read_points_after_search<R: Runtime>(app: AppHandle<R>) {
+    let number = FREE_SEARCH_NUMBER.fetch_add(1, Ordering::SeqCst) + 1;
+    let counters = |s: &crate::rewards::RewardsSummary| {
+        let searches: Vec<i64> = s.searches.iter().map(|c| c.progress).collect();
+        (s.available_points, searches, s.search_bonus())
+    };
+    let state = app.state::<crate::AppState>();
+    let before = state.summary.lock().unwrap().as_ref().map(counters);
+    for delay in POINTS_DELAYS {
+        tokio::time::sleep(delay).await;
+        let read = crate::refresh(&app).await;
+        let changed = read.is_ok_and(|s| Some(counters(&s)) != before);
+        // Une recherche plus récente fait sa propre lecture.
+        if changed || FREE_SEARCH_NUMBER.load(Ordering::SeqCst) != number {
+            return;
+        }
+    }
+}
+
+/// Des recherches libres sont en cours : leur fenêtre est ouverte.
+pub fn free_search_open<R: Runtime>(app: &AppHandle<R>) -> bool {
+    MY_SEARCH_MODE.load(Ordering::SeqCst)
+        && app
+            .webview_windows()
+            .keys()
+            .any(|label| task_window_kind(label).is_some())
 }
 
 /// Temps à attendre avant de proposer une nouvelle recherche, compté depuis le chargement de
@@ -726,6 +771,9 @@ pub fn next_free_search<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     })
 }
 
+/// Attente maximale de la page de résultats avant de rendre compte à l'accès à distance.
+const RESULTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Lance UNE recherche libre, demandée depuis l'accès à distance : l'équivalent d'un clic sur
 /// le bandeau « Mes recherches ». L'écart minimal entre deux recherches est exigé.
 pub async fn launch_next_search<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -755,7 +803,16 @@ pub async fn launch_next_search<R: Runtime>(app: &AppHandle<R>) -> Result<(), St
     *AUTO_CLOSE.lock().unwrap() = false;
     *PENDING_QUERY.lock().unwrap() = None;
     MY_SEARCH_MODE.store(true, Ordering::SeqCst);
+    let started = std::time::Instant::now();
     open_free_search(app, SITE_LABEL, target);
+    // Répond une fois les résultats affichés : l'écart avant la suivante part de là.
+    let shown = || {
+        let last = LAST_SEARCH_PAGE.lock().unwrap();
+        last.as_ref().is_some_and(|(_, at)| *at > started)
+    };
+    while !shown() && started.elapsed() < RESULTS_TIMEOUT {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
     Ok(())
 }
 
@@ -1096,7 +1153,7 @@ fn open_search_window<R: Runtime>(
             }
             let _ = handle.emit("rewards-site-navigated", payload.url().as_str());
             let _ = window.eval(SAME_WINDOW_SCRIPT);
-            note_search_page(payload.url());
+            note_search_page(&handle, payload.url());
             fill_pending_query(&window, payload.url());
             maybe_close_after_search(&handle, payload.url());
             show_my_search_bar(&window, payload.url());
@@ -1272,7 +1329,7 @@ pub fn open_site<R: Runtime>(
                     let _ = window.eval(GUIDE_SCRIPT.replace("__STEP__", &step));
                 }
             }
-            note_search_page(payload.url());
+            note_search_page(window.app_handle(), payload.url());
             // Certains liens s'ouvrent dans la même fenêtre plutôt que dans une nouvelle.
             fill_pending_query(&window, payload.url());
             maybe_close_after_search(window.app_handle(), payload.url());
