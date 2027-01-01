@@ -50,3 +50,22 @@ jobs:
           ghcr.io/powange/rewards-autoplay-server:${{ github.sha }}
         labels: |
           org.opencontainers.image.source=https://github.com/powange/microsoft-rewards
+
+    # Secret PORTAINER_WEBHOOK_URL : adresse du webhook de la stack. Sans adresse https, l'étape
+    # est sautée. Les journaux sont publics : ni l'adresse ni le nom du serveur n'y figurent.
+    - name: Déployer avec Portainer
+      if: github.event_name != 'pull_request'
+      env:
+        WEBHOOK: ${{ secrets.PORTAINER_WEBHOOK_URL }}
+      run: |
+        case "$WEBHOOK" in
+          https://*) ;;
+          *) echo "::notice::Secret PORTAINER_WEBHOOK_URL non renseigné : déploiement à faire dans Portainer."; exit 0 ;;
+        esac
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 --retry 2 -X POST "$WEBHOOK") || true
+        echo "Réponse de Portainer : $code"
+        case "$code" in
+          2??) ;;
+          000) echo "::error::Portainer injoignable depuis Internet."; exit 1 ;;
+          *) echo "::error::Portainer a refusé le déploiement ($code)."; exit 1 ;;
+        esac

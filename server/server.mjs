@@ -25,7 +25,15 @@ const COMMAND_AGE = 30_000;
 const MAX_WAIT = 25;
 const MAX_BODY = 1_000_000;
 /** Seuls ordres acceptés par le serveur. */
-const COMMANDS = new Set(["refresh"]);
+const XBOX_ACTIVITIES = ["pc", "jewel", "console", "gamePass", "mobileApp"];
+/** Chaque ordre avec ses paramètres vérifiés (`null` : refusé). */
+const COMMANDS = {
+  refresh: () => ({}),
+  // Lance une seule recherche : la suivante de la liste de l'utilisateur.
+  search: () => ({}),
+  task: ({ key }) => (typeof key === "string" && key.length > 2 && key.length <= 500 ? { key } : null),
+  xbox: ({ activity, done }) => (XBOX_ACTIVITIES.includes(activity) && typeof done === "boolean" ? { activity, done } : null),
+};
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const secret = (bytes = 32) => randomBytes(bytes).toString("base64url");
@@ -141,7 +149,7 @@ export function createApp({ dataDir, insecure = false, log = console.log }) {
   const takeCommands = (userId) => {
     const list = (queues.get(userId) ?? []).filter((c) => Date.now() - c.at < COMMAND_AGE);
     queues.delete(userId);
-    return list.map(({ id, type }) => ({ id, type }));
+    return list.map(({ id, type, args }) => ({ id, type, args }));
   };
   /** PC dissocié : son attente se termine et ses ordres sont oubliés. */
   function forgetDevice(userId) {
@@ -305,15 +313,22 @@ export function createApp({ dataDir, insecure = false, log = console.log }) {
       send(res, 200, body);
     },
     "POST /api/command": async (req, res, user) => {
-      const { type } = await readBody(req);
-      if (!COMMANDS.has(type)) throw new HttpError(400, "Action inconnue.");
+      const body = await readBody(req);
+      const type = String(body.type);
+      const args = Object.hasOwn(COMMANDS, type) ? COMMANDS[type](body) : null;
+      if (!args) throw new HttpError(400, "Action inconnue.");
       if (!sql("SELECT 1 AS ok FROM devices WHERE user_id = ?").get(user.id) || !isOnline(user.id)) throw new HttpError(409, "Votre PC n'est pas connecté.");
-      const queue = queues.get(user.id) ?? [];
+      const queue = (queues.get(user.id) ?? []).filter((c) => Date.now() - c.at < COMMAND_AGE);
       // Le même ordre demandé deux fois avant d'être retiré ne part qu'une fois.
-      if (!queue.some((c) => c.type === type && Date.now() - c.at < COMMAND_AGE)) queue.push({ id: randomUUID(), type, at: Date.now() });
+      const same = JSON.stringify(args);
+      let command = queue.find((c) => c.type === type && JSON.stringify(c.args) === same);
+      if (!command) {
+        if (queue.length >= 20) throw new HttpError(429, "Trop d'actions à la fois.");
+        queue.push(command = { id: randomUUID(), type, args, at: Date.now() });
+      }
       queues.set(user.id, queue);
       waiting.get(user.id)?.();
-      send(res, 200, { ok: true });
+      send(res, 200, { id: command.id });
     },
     "POST /api/pairing": (req, res, user) => {
       const code = readableCode();

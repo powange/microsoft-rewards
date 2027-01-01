@@ -649,6 +649,49 @@ fn open_free_search<R: Runtime>(app: &AppHandle<R>, from: &str, target: Url) {
     }
 }
 
+/// Recherche que lancerait [`launch_next_search`] : la suivante de la liste de
+/// l'utilisateur, sinon une tendance du jour déjà lue.
+pub fn next_free_search<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let store = &app.state::<crate::AppState>().store;
+    store.next_search().map(|n| n.query).or_else(|| {
+        let trends = crate::trends::cached().filter(|_| store.settings().search_trends)?;
+        store.next_trend(&trends)
+    })
+}
+
+/// Lance UNE recherche libre, demandée depuis l'accès à distance : l'équivalent d'un clic sur
+/// le bandeau « Mes recherches ». L'écart minimal entre deux recherches est exigé.
+pub async fn launch_next_search<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let wait = search_wait();
+    if !wait.is_zero() {
+        return Err(format!(
+            "patientez encore {} s avant la recherche suivante",
+            wait.as_secs() + 1
+        ));
+    }
+    let state = app.state::<crate::AppState>();
+    let target = if let Some(next) = state.store.next_search() {
+        state.store.advance_search(true);
+        bing_search_url(&next.query, "QBLH")
+    } else {
+        if state.store.settings().search_trends && crate::trends::cached().is_none() {
+            crate::trends::refresh(&state.http).await;
+        }
+        let trend = next_free_search(app).ok_or(
+            "aucune recherche à proposer : ajoutez-en dans Paramètres › Mes recherches Bing",
+        )?;
+        state.store.mark_trend(&trend);
+        bing_search_url(&trend, "QBLH")
+    };
+    // Remplace la tâche précédente, comme une recherche libre ouverte sur le PC.
+    TASK_NUMBER.fetch_add(1, Ordering::SeqCst);
+    *AUTO_CLOSE.lock().unwrap() = false;
+    *PENDING_QUERY.lock().unwrap() = None;
+    MY_SEARCH_MODE.store(true, Ordering::SeqCst);
+    open_free_search(app, SITE_LABEL, target);
+    Ok(())
+}
+
 /// Boutons du bandeau « Mes recherches ». Renvoie `true` si la navigation était l'un d'eux.
 fn handle_my_search_nav<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> bool {
     let store = &app.state::<crate::AppState>().store;

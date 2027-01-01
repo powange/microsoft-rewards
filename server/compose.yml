@@ -3,6 +3,8 @@
 services:
   rewards-autoplay:
     image: ghcr.io/powange/rewards-autoplay-server:latest
+    # L'image est retéléchargée à chaque déploiement, y compris par le webhook de Portainer.
+    pull_policy: always
     container_name: rewards-autoplay
     restart: unless-stopped
     volumes:

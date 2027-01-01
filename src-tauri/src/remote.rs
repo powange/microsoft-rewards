@@ -53,6 +53,35 @@ enum RemoteError {
     Other(String),
 }
 
+/// Ordre venu du site.
+#[derive(Debug, Clone, Deserialize)]
+struct Command {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    args: Value,
+}
+
+/// Actions que cette version sait faire : le site ne propose que celles-ci.
+const FEATURES: [&str; 3] = ["task", "search", "xbox"];
+/// Résultats des derniers ordres (identifiant, erreur éventuelle), renvoyés au site.
+static RESULTS: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+
+/// Un ordre est terminé : le site l'apprend avec le prochain état, envoyé tout de suite.
+pub fn finish_command(id: String, result: Result<(), String>) {
+    if let Err(err) = &result {
+        log::info!("Accès à distance : action impossible ({err})");
+    }
+    {
+        let mut results = RESULTS.lock().unwrap();
+        results.push((id, result.err()));
+        let excess = results.len().saturating_sub(10);
+        results.drain(..excess);
+    }
+    PUSH.notify_one();
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Link {
     url: String,
@@ -158,7 +187,7 @@ async fn send_state(link: &Link, body: String) -> Result<(), RemoteError> {
     .map(|_| ())
 }
 
-async fn next_commands(link: &Link, wait: u64) -> Result<Vec<String>, RemoteError> {
+async fn next_commands(link: &Link, wait: u64) -> Result<Vec<Command>, RemoteError> {
     let body = answer(
         client()
             .get(format!("{}/api/agent/commands?wait={wait}", link.url))
@@ -170,7 +199,7 @@ async fn next_commands(link: &Link, wait: u64) -> Result<Vec<String>, RemoteErro
     };
     Ok(commands
         .iter()
-        .filter_map(|c| c.get("type")?.as_str().map(str::to_string))
+        .filter_map(|c| serde_json::from_value(c.clone()).ok())
         .collect())
 }
 
@@ -291,6 +320,14 @@ fn snapshot<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
     let recent = &history[history.len().saturating_sub(32)..];
     let mut body = json!({
         "version": app.package_info().version.to_string(),
+        "features": FEATURES,
+        "commands": RESULTS
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, error)| json!({ "id": id, "error": error }))
+            .collect::<Vec<_>>(),
+        "nextSearch": crate::auth::next_free_search(app),
         "xbox": state.store.xbox_progress(),
         "devices": {
             "xboxPc": settings.xbox_pc,
@@ -321,19 +358,48 @@ fn snapshot<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
 }
 
 /// Exécute un ordre venu du site. Un ordre inconnu (serveur plus récent) est ignoré.
-fn run_command<R: Runtime>(app: &AppHandle<R>, command: &str) {
-    match command {
+fn run_command<R: Runtime>(app: &AppHandle<R>, command: Command) {
+    let Command { id, kind, args } = command;
+    match kind.as_str() {
         "refresh" => {
             let app = app.clone();
             // À part : l'attente d'ordres continue pendant la lecture.
             tauri::async_runtime::spawn(async move {
                 crate::rewards::forget_quest_pages();
+                // L'échec d'une lecture figure déjà dans l'état envoyé.
                 let _ = crate::refresh(&app).await;
-                // Une lecture toute récente a pu être reprise : le site attend une réponse.
-                PUSH.notify_one();
+                finish_command(id, Ok(()));
             });
         }
-        other => log::warn!("Accès à distance : ordre inconnu « {other} »"),
+        // L'interface fait le même travail qu'un clic sur la tâche, puis rend compte.
+        "task" => {
+            let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+            let _ = app.emit_to("main", "remote-task", json!({ "id": id, "key": key }));
+        }
+        "search" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let result = crate::auth::launch_next_search(&app).await;
+                finish_command(id, result);
+            });
+        }
+        "xbox" => {
+            let activity = args
+                .get("activity")
+                .and_then(|a| serde_json::from_value(a.clone()).ok());
+            let done = args.get("done").and_then(Value::as_bool);
+            let (Some(activity), Some(done)) = (activity, done) else {
+                return finish_command(id, Err("quête Xbox inconnue".into()));
+            };
+            let store = &app.state::<AppState>().store;
+            store.set_xbox_activity(chrono::Local::now().date_naive(), activity, done);
+            let _ = app.emit("xbox-progress-updated", store.xbox_progress());
+            finish_command(id, Ok(()));
+        }
+        other => {
+            log::warn!("Accès à distance : ordre inconnu « {other} »");
+            finish_command(id, Err("action inconnue de cette version".into()));
+        }
     }
 }
 
@@ -396,12 +462,12 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
                         continue;
                     }
                     set_status(&handle, true, None);
-                    for command in &commands {
-                        run_command(&handle, command);
-                    }
                     // Un serveur qui répond aussitôt sans ordre ne doit pas être sollicité en boucle.
                     if commands.is_empty() {
                         tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    for command in commands {
+                        run_command(&handle, command);
                     }
                 }
                 Err(err) => failed(&handle, &link, err, &mut retry).await,
@@ -479,7 +545,11 @@ mod tests {
             };
             let body = json!({ "summary": { "availablePoints": 42 } }).to_string();
             send_state(&link, body).await.unwrap();
-            assert_eq!(next_commands(&link, 20).await.unwrap(), vec!["refresh"]);
+            let commands = next_commands(&link, 20).await.unwrap();
+            assert_eq!(commands.len(), 1);
+            assert!(!commands[0].id.is_empty());
+            assert_eq!(commands[0].kind, "task");
+            assert_eq!(commands[0].args["key"], "a#1");
             send_unpair(&link).await.unwrap();
             assert_eq!(
                 next_commands(&link, 0).await.unwrap_err(),

@@ -45,7 +45,7 @@ async function api(method, path, body) {
 const run = (action) => async (event) => {
   const button = event?.currentTarget;
   if (button) button.disabled = true;
-  try { await action(event); } catch (err) { toast(err.message); } finally { if (button) button.disabled = false; renderStatus(); }
+  try { await action(event); } catch (err) { toast(err.message); } finally { if (button) button.disabled = false; renderStatus(); if (last.state) renderState(); }
 };
 
 // ---------- Connexion ----------
@@ -100,8 +100,71 @@ $("gate-form").addEventListener("submit", async (event) => {
 let last = {};
 let pollTimer;
 let polling = false;
-/** Actualisation demandée : état affiché à ce moment-là, et fin de l'attente. */
+/** Ordre en cours : identifiant, état affiché à ce moment-là, fin de l'attente et suite. */
 let pending = null;
+/** Le PC termine la tâche lancée : pas d'autre lancement avant ce moment. */
+let busyUntil = 0;
+
+/** Envoie un ordre au PC ; `done(erreur)` est appelé à sa réponse. */
+async function order(body, label, seconds, done) {
+  if (pending) return;
+  pending = { received: last.received, label, until: Infinity, done };
+  renderState();
+  renderStatus();
+  try {
+    pending.id = (await api("POST", "/api/command", body)).id;
+    pending.until = Date.now() + seconds * 1000;
+  } catch (err) {
+    pending = null;
+    renderState();
+    throw err;
+  }
+  poll();
+}
+
+/** L'ordre en cours a-t-il reçu sa réponse ? */
+function settle(data) {
+  if (!pending?.id) return false;
+  const results = last.state?.commands;
+  const result = results?.find((c) => c.id === pending.id);
+  // Application 0.7.0 : elle ne rend pas compte, un nouvel état vaut réponse.
+  const answered = results ? Boolean(result) : data.received !== pending.received;
+  if (!answered && Date.now() < pending.until) return false;
+  const { done } = pending;
+  pending = null;
+  if (!answered) toast("Le PC n'a pas répondu.");
+  else done?.(result?.error ?? null);
+  return true;
+}
+
+function hold(seconds) {
+  busyUntil = Date.now() + seconds * 1000;
+  setTimeout(() => { renderState(); renderStatus(); }, seconds * 1000 + 50);
+}
+const can = (feature) => Boolean(last.device?.online && !last.offline && last.state?.features?.includes(feature));
+const busy = () => Boolean(pending) || Date.now() < busyUntil;
+
+const launchTask = (key, task) => order({ type: "task", key }, `Ouverture de « ${task.title} » sur le PC…`, 20, (error) => {
+  if (error) return toast(`Impossible : ${error}.`);
+  // Une recherche se fait et se ferme seule ; le reste se termine devant le PC.
+  const alone = task.kind === "search" || (task.kind === "searchManual" && task.searchQuery);
+  hold(alone ? 20 : 5);
+  toast(alone ? `« ${task.title} » : la recherche se fait sur le PC.` : `« ${task.title} » est ouverte sur le PC : terminez-la là-bas.`);
+});
+const launchSearch = () => order({ type: "search" }, "Recherche lancée sur le PC…", 20, (error) => {
+  if (error) return toast(`Impossible : ${error}.`);
+  // Microsoft ne compte pas deux recherches trop rapprochées.
+  hold(10);
+});
+const setXbox = (activity, done) => order({ type: "xbox", activity, done }, "Enregistrement…", 20, (error) => { if (error) toast(`Impossible : ${error}.`); });
+
+/** Bouton « Lancer » d'une tâche, si le PC peut la lancer. */
+function launchButton(key, task) {
+  if (!task.url || task.locked || !can("task")) return null;
+  const promo = /banner_search/i.test(key); // bonus de recherches : il compte les recherches libres
+  return h("button", { class: "btn small", type: "button", disabled: busy(), "aria-label": `Lancer « ${task.title} » sur le PC`,
+    onclick: run(() => (promo && can("search") ? launchSearch() : launchTask(key, task))) }, "Lancer");
+}
 
 async function poll() {
   clearTimeout(pollTimer);
@@ -111,21 +174,20 @@ async function poll() {
     const user = me.user;
     const data = await api("GET", `/api/state?since=${last.received ?? 0}`);
     if (me?.user !== user) return;
-    const changed = "state" in data || !data.received;
+    const before = `${last.device?.online}${Boolean(last.offline)}`;
     last = { ...data, state: data.state ?? (data.received ? last.state : null), offline: false };
-    if (pending && (data.received !== pending.received || Date.now() > pending.until)) {
-      if (data.received === pending.received) toast("Le PC n'a pas encore répondu.");
-      pending = null;
-    }
-    if (changed) renderState();
+    const settled = settle(data);
+    // Les boutons dépendent aussi de la présence du PC.
+    if (settled || "state" in data || !data.received || before !== `${data.device?.online}false`) renderState();
   } catch (err) {
     last.offline = err.message;
+    renderState();
   } finally {
     polling = false;
     if (me) {
       renderStatus();
       clearTimeout(pollTimer);
-      if (!document.hidden) pollTimer = setTimeout(poll, pending ? 1500 : 5000);
+      if (!document.hidden) pollTimer = setTimeout(poll, pending ? 1000 : 5000);
     }
   }
 }
@@ -139,22 +201,23 @@ function renderStatus() {
   $("pc-status").classList.toggle("on", online);
   const fetched = state?.summary?.fetchedAt;
   $("pc-status").textContent = last.offline ? last.offline
+    : pending && online ? pending.label
     : device === undefined ? "Chargement…"
       : !device ? "Aucun PC associé"
         : `${device.name} · ${online ? "connecté" : `hors ligne, vu ${when(device.seen)}`}${fetched ? ` · points lus ${when(new Date(fetched))}` : ""}`;
   $("refresh").disabled = !online || Boolean(pending);
-  $("refresh").textContent = pending ? "Actualisation…" : "↻ Actualiser";
   $("device").replaceChildren(h("p", {}, device ? `« ${device.name} », associé ${when(device.paired)}.` : "Aucun PC n'est associé à votre compte."));
   $("pair").textContent = device ? "Associer un autre PC" : "Associer mon PC";
   $("unpair").hidden = !device;
   if (device && device.paired > pairingSince) $("pairing").hidden = true;
 }
 
-const item = ({ title, description, points, complete, locked, note }) =>
+const item = ({ title, description, points, complete, locked, note }, action = null) =>
   h("li", { class: complete ? "done" : locked ? "locked" : "" },
     h("span", { class: "mark", role: "img", "aria-label": complete ? "Fait" : locked ? "Verrouillé" : "À faire" }, complete ? "✓" : locked ? "🔒" : "○"),
     h("div", {}, h("div", { class: "title" }, title), description || note ? h("div", { class: "muted small" }, [description, note].filter(Boolean).join(" · ")) : null),
-    h("span", { class: "pts" }, points ? `+${number.format(points)}` : ""));
+    h("div", { class: "side" }, h("span", { class: "pts" }, points ? `+${number.format(points)}` : ""), action));
+const activity = (a) => item(a, launchButton(`a#${a.id}`, a));
 const fill = (id, rows, empty) => $(id).replaceChildren(...(rows.length ? rows : [h("li", { class: "empty" }, empty)]));
 const todoFirst = (list) => [...list].sort((a, b) => (a.complete ? 2 : a.locked ? 1 : 0) - (b.complete ? 2 : b.locked ? 1 : 0) || b.points - a.points);
 const gauge = (label, value, max, unit = "pts") => [
@@ -175,6 +238,7 @@ function renderState() {
   const notices = [
     state?.error ? `Dernière lecture ratée sur le PC : ${state.error}` : null,
     summary?.claimablePoints > 0 ? `${number.format(summary.claimablePoints)} points à réclamer sur le site Rewards.` : null,
+    state && !state.features ? "Mettez à jour l'application du PC (Paramètres › Mises à jour) pour lancer des tâches d'ici." : null,
     summary?.warnings?.length ? `Lecture incomplète du site : ${summary.warnings.join(", ")}.` : null].filter(Boolean);
   $("notice").hidden = !notices.length;
   $("notice").textContent = notices.join(" ");
@@ -188,14 +252,17 @@ function renderState() {
   if (!summary) return;
 
   $("searches").replaceChildren(...(summary.searches.length ? summary.searches.flatMap((c) => gauge(c.label, c.progress, c.max)) : [h("p", { class: "muted" }, "Aucun compteur renvoyé par Microsoft.")]));
+  $("search-box").hidden = !can("search");
+  $("search-next").disabled = busy();
+  $("search-text").textContent = state.nextSearch ? `Prochaine recherche : « ${state.nextSearch} »` : "Une tendance du jour de Bing sera proposée.";
   const goal = state.goal;
   $("goal-panel").hidden = !goal;
   if (goal) $("goal").replaceChildren(...gauge(goal.title, Math.min(summary.availablePoints, goal.price), goal.price));
-  fill("daily", todoFirst(summary.dailySet).map(item), "Pas d'activités du jour pour le moment.");
+  fill("daily", todoFirst(summary.dailySet).map(activity), "Pas d'activités du jour pour le moment.");
   const explore = summary.more.filter((a) => /exploreonbing/i.test(a.id));
   $("explore-panel").hidden = !explore.length;
-  fill("explore", todoFirst(explore).map(item), "");
-  fill("more", todoFirst(summary.more.filter((a) => !explore.includes(a))).map(item), "Aucune activité pour le moment.");
+  fill("explore", todoFirst(explore).map(activity), "");
+  fill("more", todoFirst(summary.more.filter((a) => !explore.includes(a))).map(activity), "Aucune activité pour le moment.");
   const streaks = summary.streaks?.streaks ?? [];
   $("streaks-panel").hidden = !streaks.length;
   $("streaks").replaceChildren(...streaks.flatMap((s) => [
@@ -207,7 +274,9 @@ function renderXbox(state) {
   const xbox = state?.xbox;
   $("xbox-panel").hidden = !xbox;
   if (!xbox) return;
-  fill("xbox", XBOX.filter(([, device]) => state.devices?.[device]).map(([key, , title]) => item({ title, complete: xbox.today[key] })), "Aucun appareil Xbox choisi dans l'application.");
+  fill("xbox", XBOX.filter(([, device]) => state.devices?.[device]).map(([key, , title]) => item({ title, complete: xbox.today[key] },
+    can("xbox") ? h("button", { class: "btn small", type: "button", disabled: Boolean(pending), "aria-label": `${xbox.today[key] ? "Décocher" : "Cocher"} « ${title} »`,
+      onclick: run(() => setXbox(key, !xbox.today[key])) }, xbox.today[key] ? "Décocher" : "Fait ✓") : null)), "Aucun appareil Xbox choisi dans l'application.");
   $("xbox-week").textContent = `Cette semaine : ${xbox.pcDays}/5 jours sur PC${state.devices?.xboxConsole ? `, ${xbox.consoleDays}/5 sur console` : ""}.`;
 }
 
@@ -218,7 +287,7 @@ function renderQuests(summary) {
     h("summary", { class: card.complete ? "done" : "" }, h("span", { class: "title" }, `${card.complete ? "✓ " : ""}${card.title}`),
       h("div", { class: "muted small" }, [card.total ? `${card.done}/${card.total} tâches` : null, card.points ? `${number.format(card.points)} pts` : null,
         card.expiresAt ? `jusqu'au ${shortDay.format(new Date(card.expiresAt))}` : null].filter(Boolean).join(" · "))),
-    h("ul", { class: "list" }, card.steps.map(item)))) : [h("p", { class: "muted" }, "Aucune quête en cours.")]));
+    h("ul", { class: "list" }, card.steps.map((step) => item(step, step.linkText && !step.complete ? launchButton(`s#${card.id}#${step.title}`, step) : null))))) : [h("p", { class: "muted" }, "Aucune quête en cours.")]));
 }
 
 const noon = (iso) => new Date(`${iso}T12:00:00`);
@@ -255,11 +324,8 @@ function renderHistory(history) {
   $("chart").replaceChildren(chart);
 }
 
-$("refresh").addEventListener("click", run(async () => {
-  await api("POST", "/api/command", { type: "refresh" });
-  pending = { received: last.received, until: Date.now() + 90_000 };
-  poll();
-}));
+$("refresh").addEventListener("click", run(() => order({ type: "refresh" }, "Actualisation sur le PC…", 90)));
+$("search-next").addEventListener("click", run(launchSearch));
 
 // ---------- Compte ----------
 let pairingSince = Infinity;
@@ -334,6 +400,7 @@ async function start() {
   me = info;
   last = {};
   pending = null;
+  busyUntil = 0;
   $("who").textContent = me.user;
   $("users-panel").hidden = !me.admin;
   $("link-box").hidden = true;

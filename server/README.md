@@ -1,6 +1,6 @@
 # Accès à distance
 
-Un petit serveur à héberger chez soi pour suivre Rewards Autoplay depuis un téléphone : points, tâches, séries, quêtes, historique, et un bouton pour demander une actualisation au PC.
+Un petit serveur à héberger chez soi pour suivre Rewards Autoplay depuis un téléphone : points, tâches, séries, quêtes, historique, et de quoi agir sur le PC : actualiser, lancer une tâche ou une étape de quête, lancer la recherche suivante (une par appui), cocher les quêtes Xbox du jour.
 
 Chaque personne a son compte et son PC ; personne ne voit les données des autres. L'application Windows se connecte elle-même au serveur : rien à ouvrir sur le PC. Les mots de passe, cookies et jetons Microsoft restent sur le PC ; le serveur reçoit seulement ce qu'il affiche (solde, tâches, quêtes, suivi Xbox, nom du compte).
 
@@ -20,7 +20,13 @@ Pour les autres personnes : **Compte › Inviter quelqu'un** donne un lien à us
 
 ## Mettre à jour
 
-Dans Portainer, ouvrez la stack, **Update the stack**, et cochez **Re-pull image**. Les comptes et les données sont dans le volume `data`.
+À la main : dans Portainer, ouvrez la stack et redéployez-la (**Update the stack** ou **Pull and redeploy**). Les comptes et les données sont dans le volume `data`.
+
+Automatiquement, à chaque nouvelle version du serveur (Portainer Community suffit) :
+
+1. La stack doit être créée avec **Repository** : URL `https://github.com/powange/microsoft-rewards`, référence `refs/heads/main`, Compose path `server/compose.yml`. Pour remplacer une stack créée avec le Web editor, supprimez-la **sans supprimer ses volumes**, puis recréez-la avec **le même nom** : les données sont retrouvées.
+2. Activez **GitOps updates**, mécanisme **Webhook**, et copiez l'adresse.
+3. Sur GitHub, **Settings › Secrets and variables › Actions**, mettez cette adresse dans le secret `PORTAINER_WEBHOOK_URL`. Elle doit commencer par `https://` et être joignable depuis Internet.
 
 ## Développement
 

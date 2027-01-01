@@ -100,7 +100,8 @@ const closesAfterSearch = (task) => task.kind === "search" || Boolean(task.kind 
 function openTask(url, click = null, query = null, title = null, guide = null, autoClose = false) {
   // Une tâche ouverte à la main met fin à la session guidée (côté application aussi).
   if (!guide && guided.index >= 0) endGuided({ quiet: true });
-  invoke("open_rewards_site", { url, click, clickTitle: title, query, guide, autoClose: Boolean(autoClose && click && !guide) }).catch((err) => toast(String(err)));
+  return invoke("open_rewards_site", { url, click, clickTitle: title, query, guide, autoClose: Boolean(autoClose && click && !guide) })
+    .then(() => null, (err) => { toast(String(err)); return String(err); });
 }
 
 // Chaque page chargée dans la fenêtre Rewards (un clic sur une activité, une étape…)
@@ -176,9 +177,20 @@ function activityPage(activity) {
   return state.summary?.dailySet.some((a) => a.id === activity.id) ? DAILY_URL : EARN_URL;
 }
 
+/** Clic sur une activité, ici ou depuis l'accès à distance. */
+function openActivity(activity) {
+  if (isSearchPromo(activity)) return openTask(BING_URL);
+  return openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title, null, closesAfterSearch(activity));
+}
+
+/** Clic sur le bouton d'une étape de quête. */
+function openStep(step, card) {
+  return openTask(card?.url ?? step.url, card?.url ? step.url : null, step.searchQuery, step.title, null, closesAfterSearch(step));
+}
+
 function activityItem(activity) {
   const title = activity.url
-    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); if (isSearchPromo(activity)) return openTask(BING_URL); openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title, null, closesAfterSearch(activity)); } }, activity.title)
+    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openActivity(activity); } }, activity.title)
     : activity.title;
   return h("li", { class: activity.complete ? "done" : "" },
     h("span", { class: `state${activity.complete ? " done" : ""}`, "aria-label": activity.complete ? "Terminé" : "À faire" }),
@@ -1067,7 +1079,7 @@ function stepItem(step, card) {
     ? lockIcon()
     : h("span", { class: `state${step.complete ? " done" : ""}`, "aria-label": step.complete ? "Terminée" : "À faire" });
   const button = step.url && step.linkText && !step.complete
-    ? h("button", { class: "btn small", type: "button", disabled: step.locked, onclick: () => openTask(card?.url ?? step.url, card?.url ? step.url : null, step.searchQuery, step.title, null, closesAfterSearch(step)) }, `${step.linkText} ↗`)
+    ? h("button", { class: "btn small", type: "button", disabled: step.locked, onclick: () => openStep(step, card) }, `${step.linkText} ↗`)
     : null;
   return h("li", { class: step.complete ? "done" : step.locked ? "locked" : "" },
     icon,
@@ -1584,6 +1596,26 @@ $("remote-unpair").addEventListener("click", async () => {
   } finally {
     $("remote-unpair").disabled = false;
   }
+});
+
+/**
+ * Tâche lancée depuis le site de l'accès à distance : le même clic qu'ici. Les clés sont
+ * celles de la session guidée (`a#activité`, `s#quête#étape`).
+ */
+async function openRemoteTask(key) {
+  const summary = state.summary;
+  if (!summary) return "Microsoft Rewards n'a pas encore été lu sur le PC";
+  const activity = [...summary.dailySet, ...summary.more].find((a) => `a#${a.id}` === key);
+  if (activity?.url && !activity.locked) return openActivity(activity);
+  for (const card of summary.punchCards) {
+    const step = card.steps.find((s) => `s#${card.id}#${s.title}` === key);
+    if (step?.url && !step.locked) return openStep(step, card);
+  }
+  return "cette tâche n'est plus accessible, actualisez";
+}
+listen("remote-task", async ({ payload: { id, key } }) => {
+  const error = await openRemoteTask(key).catch(String);
+  invoke("remote_result", { id, error });
 });
 
 listen("remote-updated", (event) => renderRemote(event.payload));

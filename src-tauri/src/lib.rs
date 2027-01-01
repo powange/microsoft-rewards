@@ -500,6 +500,12 @@ async fn remote_pair(
     remote::pair(&app, &url, &code).await
 }
 
+/// L'interface rend compte d'une tâche demandée à distance (événement `remote-task`).
+#[tauri::command]
+fn remote_result(id: String, error: Option<String>) {
+    remote::finish_command(id, error.map_or(Ok(()), Err));
+}
+
 #[tauri::command]
 async fn remote_unpair(app: AppHandle) -> Result<remote::RemoteStatus, String> {
     Ok(remote::unpair(&app).await)
@@ -1039,6 +1045,7 @@ pub fn run() {
             remote_status,
             remote_pair,
             remote_unpair,
+            remote_result,
             export_backup,
             import_backup,
             import_my_searches,
