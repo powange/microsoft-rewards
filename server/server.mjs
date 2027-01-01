@@ -32,6 +32,8 @@ const COMMANDS = {
   // Lance une seule recherche : la suivante de la liste de l'utilisateur.
   search: () => ({}),
   task: ({ key }) => (typeof key === "string" && key.length > 2 && key.length <= 500 ? { key } : null),
+  // Ferme une fenêtre de tâche du PC, ou toutes sans `window`.
+  close: ({ window }) => (window === undefined ? {} : typeof window === "string" && /^[\w-]{1,60}$/.test(window) ? { window } : null),
   xbox: ({ activity, done }) => (XBOX_ACTIVITIES.includes(activity) && typeof done === "boolean" ? { activity, done } : null),
 };
 

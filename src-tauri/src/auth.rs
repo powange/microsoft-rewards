@@ -215,6 +215,73 @@ fn close_task_windows<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Fenêtre de tâche ouverte, telle que la montre l'accès à distance.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TaskWindow {
+    pub id: String,
+    /// « rewards » (site Microsoft Rewards) ou « search » (recherche Bing).
+    pub kind: &'static str,
+    pub title: String,
+}
+
+fn task_window_kind(label: &str) -> Option<&'static str> {
+    if label == SITE_LABEL {
+        Some("rewards")
+    } else if label.starts_with(SEARCH_LABEL) {
+        Some("search")
+    } else {
+        None
+    }
+}
+
+/// Fenêtres Rewards et de recherche ouvertes. Interroge les fenêtres : ne pas appeler avec un
+/// verrou pris (voir [`keep_live_geometry`]).
+pub fn task_windows<R: Runtime>(app: &AppHandle<R>) -> Vec<TaskWindow> {
+    let mut windows: Vec<TaskWindow> = app
+        .webview_windows()
+        .into_iter()
+        .filter_map(|(label, window)| {
+            Some(TaskWindow {
+                kind: task_window_kind(&label)?,
+                title: window.title().unwrap_or_default(),
+                id: label,
+            })
+        })
+        .collect();
+    windows.sort_by(|a, b| a.id.cmp(&b.id));
+    windows
+}
+
+/// Ferme une fenêtre de tâche (`None` : toutes) et attend qu'elle ait disparu. Une fenêtre
+/// déjà fermée n'est pas une erreur ; les autres fenêtres de l'application sont refusées.
+pub async fn close_task_window<R: Runtime>(
+    app: &AppHandle<R>,
+    id: Option<&str>,
+) -> Result<(), String> {
+    if id.is_some_and(|id| task_window_kind(id).is_none()) {
+        return Err("fenêtre inconnue".into());
+    }
+    let open = || {
+        app.webview_windows()
+            .into_iter()
+            .filter(|(label, _)| {
+                task_window_kind(label).is_some() && id.is_none_or(|id| id == label)
+            })
+            .map(|(_, window)| window)
+            .collect::<Vec<_>>()
+    };
+    for window in open() {
+        let _ = window.close();
+    }
+    for _ in 0..40 {
+        if open().is_empty() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err("la fenêtre ne s'est pas fermée".into())
+}
+
 /// Maximum de points de recherche PC atteint : ferme les fenêtres des recherches libres.
 /// Pendant une session guidée, la fenêtre Rewards reste ouverte pour la suite. Renvoie
 /// `true` si des fenêtres ont été fermées.
@@ -1001,6 +1068,7 @@ fn open_search_window<R: Runtime>(
         .on_navigation(move |url| !handle_my_search_nav(&nav_handle, &nav_label, url))
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&title);
+            crate::remote::note_windows();
         })
         .on_new_window({
             let handle = app.clone();
@@ -1212,6 +1280,7 @@ pub fn open_site<R: Runtime>(
         })
         .build()?;
     remember_geometry(&window, GEOMETRY_REWARDS);
+    crate::remote::note_windows();
     let handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {

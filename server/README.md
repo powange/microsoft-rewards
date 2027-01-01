@@ -1,6 +1,6 @@
 # Accès à distance
 
-Un petit serveur à héberger chez soi pour suivre Rewards Autoplay depuis un téléphone : points, tâches, séries, quêtes, historique, et de quoi agir sur le PC : actualiser, lancer une tâche ou une étape de quête, lancer la recherche suivante (une par appui), cocher les quêtes Xbox du jour.
+Un petit serveur à héberger chez soi pour suivre Rewards Autoplay depuis un téléphone : points, tâches, séries, quêtes, historique, et de quoi agir sur le PC : actualiser, lancer une tâche ou une étape de quête, lancer la recherche suivante (une par appui), cocher les quêtes Xbox du jour, voir et fermer les fenêtres de tâches ouvertes.
 
 Chaque personne a son compte et son PC ; personne ne voit les données des autres. L'application Windows se connecte elle-même au serveur : rien à ouvrir sur le PC. Les mots de passe, cookies et jetons Microsoft restent sur le PC ; le serveur reçoit seulement ce qu'il affiche (solde, tâches, quêtes, suivi Xbox, nom du compte).
 

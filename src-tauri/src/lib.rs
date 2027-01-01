@@ -1000,6 +1000,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                remote::note_windows();
+            }
             // Fermer la fenêtre principale (ou la mini-fenêtre) la cache : l'app continue dans le tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" || window.label() == mini::LABEL {

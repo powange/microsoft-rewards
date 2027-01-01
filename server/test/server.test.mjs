@@ -82,7 +82,7 @@ test("ordres : paramètres vérifiés, doublons ignorés", async (t) => {
   const pc = await pair(admin);
   await pc.agent("GET", "/api/agent/commands?wait=0"); // le PC se manifeste
   const order = (body) => admin("POST", "/api/command", body);
-  for (const bad of [{ type: "task" }, { type: "task", key: 3 }, { type: "xbox", activity: "autre", done: true }, { type: "xbox", activity: "pc", done: "oui" }, { type: "constructor" }, {}]) {
+  for (const bad of [{ type: "task" }, { type: "task", key: 3 }, { type: "xbox", activity: "autre", done: true }, { type: "xbox", activity: "pc", done: "oui" }, { type: "constructor" }, { type: "close", window: "a b" }, { type: "close", window: null }, {}]) {
     assert.equal((await order(bad)).status, 400, JSON.stringify(bad));
   }
   const first = await order({ type: "task", key: "a#1", intrus: "x" });
@@ -90,8 +90,10 @@ test("ordres : paramètres vérifiés, doublons ignorés", async (t) => {
   assert.equal((await order({ type: "task", key: "a#1" })).body.id, first.body.id);
   await order({ type: "task", key: "a#2" });
   await order({ type: "xbox", activity: "jewel", done: true });
+  await order({ type: "close", window: "bing-search-3" });
+  await order({ type: "close" });
   const { commands } = (await pc.agent("GET", "/api/agent/commands?wait=0")).body;
-  assert.deepEqual(commands.map((c) => [c.type, c.args]), [["task", { key: "a#1" }], ["task", { key: "a#2" }], ["xbox", { activity: "jewel", done: true }]]);
+  assert.deepEqual(commands.map((c) => [c.type, c.args]), [["task", { key: "a#1" }], ["task", { key: "a#2" }], ["xbox", { activity: "jewel", done: true }], ["close", { window: "bing-search-3" }], ["close", {}]]);
   assert.equal(commands[0].id, first.body.id);
   assert.deepEqual((await pc.agent("GET", "/api/agent/commands?wait=0")).body.commands, []);
 });

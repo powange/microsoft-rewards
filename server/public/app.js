@@ -158,6 +158,19 @@ const launchSearch = () => order({ type: "search" }, "Recherche lancée sur le P
 });
 const setXbox = (activity, done) => order({ type: "xbox", activity, done }, "Enregistrement…", 20, (error) => { if (error) toast(`Impossible : ${error}.`); });
 
+const closeWindow = (window) => order({ type: "close", window }, "Fermeture sur le PC…", 20, (error) => { if (error) toast(`Impossible : ${error}.`); });
+function renderWindows(windows) {
+  $("windows-panel").hidden = !can("windows");
+  const names = { rewards: "Microsoft Rewards", search: "Recherche Bing" };
+  $("windows").replaceChildren(...(windows?.length ? windows.map((w) => h("li", {},
+    h("span", { class: "mark" }, "▢"),
+    h("div", {}, h("div", { class: "title" }, names[w.kind] ?? w.title), w.title && w.title !== names[w.kind] ? h("div", { class: "muted small" }, w.title) : null),
+    h("button", { class: "btn small", type: "button", disabled: Boolean(pending), "aria-label": `Fermer ${names[w.kind] ?? w.title}`, onclick: run(() => closeWindow(w.id)) }, "Fermer")))
+    : [h("li", { class: "empty" }, "Aucune fenêtre de tâche ouverte.")]));
+  $("close-all").hidden = !(windows?.length > 1);
+  $("close-all").disabled = Boolean(pending);
+}
+
 /** Bouton « Lancer » d'une tâche, si le PC peut la lancer. */
 function launchButton(key, task) {
   if (!task.url || task.locked || !can("task")) return null;
@@ -248,6 +261,7 @@ function renderState() {
   $("today-empty").hidden = Boolean(summary);
   $("today-empty").textContent = !last.device ? "Associez votre PC dans l'onglet Compte pour voir vos points."
     : state ? "Connectez-vous à Microsoft Rewards dans l'application, sur votre PC." : "En attente des premières données de votre PC…";
+  renderWindows(state?.windows);
   renderXbox(state);
   renderQuests(summary);
   renderHistory(state?.history ?? []);
@@ -328,6 +342,7 @@ function renderHistory(history) {
 
 $("refresh").addEventListener("click", run(() => order({ type: "refresh" }, "Actualisation sur le PC…", 90)));
 $("search-next").addEventListener("click", run(launchSearch));
+$("close-all").addEventListener("click", run(() => closeWindow(undefined)));
 
 // ---------- Compte ----------
 let pairingSince = Infinity;

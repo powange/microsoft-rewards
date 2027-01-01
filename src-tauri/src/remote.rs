@@ -64,7 +64,7 @@ struct Command {
 }
 
 /// Actions que cette version sait faire : le site ne propose que celles-ci.
-const FEATURES: [&str; 3] = ["task", "search", "xbox"];
+const FEATURES: [&str; 4] = ["task", "search", "xbox", "windows"];
 /// Résultats des derniers ordres (identifiant, erreur éventuelle), renvoyés au site.
 static RESULTS: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
 
@@ -95,6 +95,8 @@ static STATUS: Mutex<(bool, Option<String>)> = Mutex::new((false, None));
 static LAST_READ: Mutex<Option<Result<(), ReadProblem>>> = Mutex::new(None);
 /// Envoi demandé, même si l'état n'a pas changé.
 static PUSH: Notify = Notify::const_new();
+/// Fenêtres ouvertes, fermées ou renommées : envoi si l'état a changé.
+static WINDOWS: Notify = Notify::const_new();
 static LINKED: Notify = Notify::const_new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,6 +303,11 @@ fn forget<R: Runtime>(app: &AppHandle<R>, old: &Link) {
     let _ = app.emit("remote-updated", status(app));
 }
 
+/// Une fenêtre de tâche s'est ouverte, fermée, ou a changé de titre.
+pub fn note_windows() {
+    WINDOWS.notify_one();
+}
+
 /// Rewards vient d'être relu : le résultat part au serveur.
 pub fn note_read(result: &Result<RewardsSummary, FetchError>) {
     *LAST_READ.lock().unwrap() = Some(match result {
@@ -315,12 +322,15 @@ pub fn note_read(result: &Result<RewardsSummary, FetchError>) {
 fn snapshot<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
     let read = LAST_READ.lock().unwrap().clone()?;
     let state = app.state::<AppState>();
+    // À part, sans aucun verrou pris : les titres sont demandés au thread principal.
+    let windows = crate::auth::task_windows(app);
     let settings = state.store.settings();
     let history = state.store.points_history();
     let recent = &history[history.len().saturating_sub(32)..];
     let mut body = json!({
         "version": app.package_info().version.to_string(),
         "features": FEATURES,
+        "windows": windows,
         "commands": RESULTS
             .lock()
             .unwrap()
@@ -381,6 +391,13 @@ fn run_command<R: Runtime>(app: &AppHandle<R>, command: Command) {
             tauri::async_runtime::spawn(async move {
                 let result = crate::auth::launch_next_search(&app).await;
                 finish_command(id, result);
+            });
+        }
+        "close" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let window = args.get("window").and_then(Value::as_str);
+                finish_command(id, crate::auth::close_task_window(&app, window).await);
             });
         }
         "xbox" => {
@@ -482,6 +499,11 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
         loop {
             let asked = tokio::select! {
                 _ = PUSH.notified() => true,
+                _ = WINDOWS.notified() => {
+                    // Une page qui se charge change plusieurs fois de titre.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    false
+                }
                 _ = tokio::time::sleep(PUSH_EVERY) => false,
             };
             let Some(link) = link() else { continue };
