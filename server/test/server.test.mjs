@@ -53,6 +53,14 @@ test("installation : code exigé, une seule fois", async (t) => {
   assert.equal((await b("POST", "/api/setup", { code, name: "Intrus", password: "motdepasse-intrus" })).status, 403);
 });
 
+test("la page demande les scripts et styles de sa version", async (t) => {
+  const { base } = await start(t);
+  const page = await (await fetch(base)).text();
+  const links = [...page.matchAll(/"(\/[\w.]+\.(?:js|css)\?v=[0-9a-f]{12})"/g)].map((m) => m[1]);
+  assert.equal(links.length, 2);
+  for (const link of links) assert.equal((await fetch(base + link)).status, 200);
+});
+
 test("chaque utilisateur ne voit que son PC", async (t) => {
   const { admin, join, pair } = await start(t);
   const { b: bob } = await join("Bob", "10.0.0.3");

@@ -99,7 +99,13 @@ const FILES = Object.fromEntries([
   ["/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json"],
   ["/icon.png", "icon.png", "image/png"],
 ].map(([url, file, type]) => {
-  const body = readFileSync(new URL(file, PUBLIC));
+  let body = readFileSync(new URL(file, PUBLIC));
+  // Un intermédiaire (Cloudflare, proxy) peut garder scripts et styles des heures malgré
+  // « no-cache » : leur adresse change avec leur contenu, la page demande donc les bons.
+  if (url === "/") {
+    body = Buffer.from(body.toString("utf8").replace(/(src|href)="\/([\w.-]+\.(?:js|css))"/g, (_, attribute, name) =>
+      `${attribute}="/${name}?v=${sha(readFileSync(new URL(name, PUBLIC))).slice(0, 12)}"`));
+  }
   return [url, { body, type, etag: `"${sha(body).slice(0, 20)}"` }];
 }));
 

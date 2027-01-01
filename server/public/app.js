@@ -104,6 +104,8 @@ let polling = false;
 let pending = null;
 /** Le PC termine la tâche lancée : pas d'autre lancement avant ce moment. */
 let busyUntil = 0;
+/** Version du serveur au chargement de la page. */
+let loadedWith;
 
 /** Envoie un ordre au PC ; `done(erreur)` est appelé à sa réponse. */
 async function order(body, label, seconds, done) {
@@ -189,6 +191,9 @@ async function poll() {
     if (me?.user !== user) return;
     const before = `${last.device?.online}${Boolean(last.offline)}`;
     last = { ...data, state: data.state ?? (data.received ? last.state : null), offline: false };
+    // Serveur mis à jour : la page ouverte se recharge pour suivre, sauf saisie ou ordre en cours.
+    loadedWith ??= data.server;
+    if (data.server !== loadedWith && !pending && !document.activeElement?.matches("input")) return location.reload();
     const settled = settle(data);
     // Les boutons dépendent aussi de la présence du PC.
     if (settled || "state" in data || !data.received || before !== `${data.device?.online}false`) renderState();
