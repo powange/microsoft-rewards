@@ -866,6 +866,23 @@ fn app_info(app: AppHandle) -> AppInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Une erreur interne arrête l'application sans trace (pas de console) : elle est écrite
+    // dans le journal, avec l'endroit du code, pour pouvoir la corriger.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        log::error!("Erreur interne ({location}) : {message}");
+        default_hook(info);
+    }));
     tauri::Builder::default()
         // Un second lancement réaffiche la fenêtre existante au lieu d'ouvrir une autre instance.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

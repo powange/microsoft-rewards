@@ -158,13 +158,19 @@ function kindTag(kind) {
 const isSearch = (kind) => kind === "search" || kind === "searchManual";
 
 /** Page du site où se trouve l'activité : tableau de bord pour celles du jour, sinon page Gagner. */
+/**
+ * Bonus « cherchez plus » (« Sans blague : gagnez 100 points/jour ») : il compte les
+ * recherches Bing. Il s'ouvre comme les recherches libres, sur Bing avec le bandeau.
+ */
+const isSearchPromo = (activity) => /banner_search/i.test(activity.id);
+
 function activityPage(activity) {
   return state.summary?.dailySet.some((a) => a.id === activity.id) ? DAILY_URL : EARN_URL;
 }
 
 function activityItem(activity) {
   const title = activity.url
-    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title); } }, activity.title)
+    ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); if (isSearchPromo(activity)) return openTask(BING_URL); openTask(activityPage(activity), activity.locked ? null : activity.url, activity.searchQuery, activity.title); } }, activity.title)
     : activity.title;
   return h("li", { class: activity.complete ? "done" : "" },
     h("span", { class: `state${activity.complete ? " done" : ""}`, "aria-label": activity.complete ? "Terminé" : "À faire" }),
@@ -324,7 +330,8 @@ function renderSearchesToDo(summary) {
   const pending = (t) => !t.complete && !t.locked && isSearch(t.kind);
   const tasks = [
     ...[...summary.dailySet, ...summary.more].filter(pending).map((a) => ({
-      kind: a.kind, title: a.title, context: a.description, points: a.points, imageUrl: a.imageUrl, url: activityPage(a), click: a.url, query: a.searchQuery,
+      kind: a.kind, title: a.title, context: a.description, points: a.points, imageUrl: a.imageUrl,
+      url: isSearchPromo(a) ? BING_URL : activityPage(a), click: isSearchPromo(a) ? null : a.url, query: a.searchQuery,
     })),
     ...summary.punchCards.flatMap((card) => card.steps.filter(pending).map((step) => ({
       kind: step.kind, title: step.title, context: `Quête : ${card.title}`, points: 0, imageUrl: card.imageUrl, url: card.url ?? step.url, click: card.url ? step.url : null, query: step.searchQuery,
@@ -392,7 +399,7 @@ function guidedTasks(summary) {
   });
   const activities = [
     ...summary.dailySet.filter(open).map((a) => activity(a, true)),
-    ...summary.more.filter((a) => open(a) && a.points > 0 && a.kind !== "edgeSetting").map((a) => activity(a, false)),
+    ...summary.more.filter((a) => open(a) && a.points > 0 && a.kind !== "edgeSetting" && !isSearchPromo(a)).map((a) => activity(a, false)),
   ];
   const steps = summary.punchCards.filter((c) => c.url && !c.complete).flatMap((card) =>
     card.steps.filter(open).map((step) => ({
