@@ -1,4 +1,4 @@
-FROM node:24-alpine
+FROM node:26-alpine
 ENV NODE_ENV=production NODE_NO_WARNINGS=1 DATA_DIR=/data PORT=8080
 WORKDIR /app
 COPY package.json server.mjs ./
