@@ -436,7 +436,7 @@ $("password-form").addEventListener("submit", async (event) => {
     toast(err.message);
   }
 });
-$("logout").addEventListener("click", run(async () => { await api("POST", "/api/logout", {}); showGate("login"); }));
+$("logout").addEventListener("click", run(async () => { await api("POST", "/api/logout", {}); sessionStorage.removeItem("view"); showGate("login"); }));
 
 for (const tab of document.querySelectorAll(".tabs button")) {
   tab.addEventListener("click", () => {
@@ -445,6 +445,8 @@ for (const tab of document.querySelectorAll(".tabs button")) {
       $(`view-${other.dataset.view}`).hidden = other !== tab;
     }
     scrollTo(0, 0);
+    // Retrouvé au rechargement de la page.
+    sessionStorage.setItem("view", tab.dataset.view);
     if (tab.dataset.view === "account" && me.admin) loadUsers().catch((err) => toast(err.message));
   });
 }
@@ -466,7 +468,8 @@ async function start() {
   $("pairing").hidden = true;
   $("gate").hidden = true;
   $("app").hidden = false;
-  document.querySelector('.tabs [data-view="today"]').click();
+  const tabs = [...document.querySelectorAll(".tabs button")];
+  (tabs.find((tab) => tab.dataset.view === sessionStorage.getItem("view")) ?? tabs[0]).click();
   renderState();
   await poll();
 }
